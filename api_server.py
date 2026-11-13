@@ -1,3 +1,7 @@
+import base64
+import binascii
+import logging
+
 from threading import Lock, RLock
 from typing import Any, Literal
 from uuid import uuid4
@@ -8,76 +12,227 @@ from pydantic import BaseModel, Field
 from agent.llm_agent import LLMAgent
 
 
+# ==========================================
+# 基础配置
+# ==========================================
+
+API_VERSION = "0.3.0"
+
+logger = logging.getLogger(__name__)
+
+# 允许的图片格式
+ALLOWED_IMAGE_TYPES = {
+    "image/jpeg",
+    "image/png",
+    "image/webp",
+}
+
+# 图片最大 10 MB
+MAX_IMAGE_BYTES = 10 * 1024 * 1024
+
+
+# ==========================================
+# FastAPI 应用
+# ==========================================
+
 app = FastAPI(
     title="AgentOS Guide Agent API",
-    version="0.2.0",
-    description="Session-based HTTP API for text, voice, and robot clients.",
+    version=API_VERSION,
+    description=(
+        "Session-based HTTP API for "
+        "text, voice, vision and robot clients."
+    ),
 )
 
 
+# ==========================================
+# 请求数据模型
+# ==========================================
+
 class ChatRequest(BaseModel):
-    message: str = Field(min_length=1, max_length=4000)
-    session_id: str | None = Field(default=None, max_length=128)
-    source: Literal["text", "voice", "robot", "other"] = "text"
+
+    message: str = Field(
+        min_length=1,
+        max_length=4000
+    )
+
+    session_id: str | None = Field(
+        default=None,
+        max_length=128
+    )
+
+    source: Literal[
+        "text",
+        "voice",
+        "robot",
+        "other"
+    ] = "text"
 
 
 class VoiceTranscriptRequest(BaseModel):
-    transcript: str = Field(min_length=1, max_length=4000)
-    session_id: str | None = Field(default=None, max_length=128)
 
+    transcript: str = Field(
+        min_length=1,
+        max_length=4000
+    )
+
+    session_id: str | None = Field(
+        default=None,
+        max_length=128
+    )
+
+
+# ==========================================
+# 视觉请求模型
+# ==========================================
+
+class VisionRequest(BaseModel):
+
+    """
+    图像理解请求。
+
+    image_base64:
+        图片的 Base64 编码内容。
+
+    mime_type:
+        image/jpeg
+        image/png
+        image/webp
+
+    message:
+        用户对图片提出的问题。
+
+    session_id:
+        可选会话 ID。
+        相同 ID 可以保持对话上下文。
+    """
+
+    message: str = Field(
+        default="请描述这张图片。",
+        min_length=1,
+        max_length=4000
+    )
+
+    image_base64: str = Field(
+        min_length=1,
+        max_length=14 * 1024 * 1024
+    )
+
+    mime_type: Literal[
+        "image/jpeg",
+        "image/png",
+        "image/webp"
+    ] = "image/jpeg"
+
+    session_id: str | None = Field(
+        default=None,
+        max_length=128
+    )
+
+
+# ==========================================
+# 响应数据模型
+# ==========================================
 
 class AgentResponse(BaseModel):
+
     session_id: str
+
     reply: str
+
     speech: list[str]
+
     tool_calls: list[dict[str, Any]]
+
     state: dict[str, Any]
 
 
+# ==========================================
+# Agent 会话
+# ==========================================
+
 class AgentSession:
+
     def __init__(self):
+
         self.agent = LLMAgent()
+
         self.lock = Lock()
 
 
+# ==========================================
+# 会话管理
+# ==========================================
+
 class SessionStore:
+
     def __init__(self):
-        self._sessions: dict[str, AgentSession] = {}
+
+        self._sessions: dict[
+            str,
+            AgentSession
+        ] = {}
+
         self._lock = RLock()
 
-    def get_or_create(self, session_id: str | None = None):
-        resolved_id = session_id or str(uuid4())
+    def get_or_create(
+        self,
+        session_id: str | None = None
+    ):
+
+        resolved_id = (
+            session_id or str(uuid4())
+        )
 
         with self._lock:
-            session = self._sessions.setdefault(resolved_id, AgentSession())
+
+            session = self._sessions.setdefault(
+                resolved_id,
+                AgentSession()
+            )
 
         return resolved_id, session
 
-    def get(self, session_id: str):
-        with self._lock:
-            return self._sessions.get(session_id)
+    def get(
+        self,
+        session_id: str
+    ):
 
-    def delete(self, session_id: str) -> bool:
         with self._lock:
-            return self._sessions.pop(session_id, None) is not None
+
+            return self._sessions.get(
+                session_id
+            )
+
+    def delete(
+        self,
+        session_id: str
+    ) -> bool:
+
+        with self._lock:
+
+            return (
+                self._sessions.pop(
+                    session_id,
+                    None
+                ) is not None
+            )
 
 
 sessions = SessionStore()
 
 
-def run_agent(message: str, session_id: str | None) -> AgentResponse:
-    resolved_id, session = sessions.get_or_create(session_id)
+# ==========================================
+# 构造统一响应
+# ==========================================
 
-    try:
-        with session.lock:
-            result = session.agent.handle_detailed(message)
-    except RuntimeError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"Agent execution failed: {exc}") from exc
+def build_agent_response(
+    session_id: str,
+    result
+) -> AgentResponse:
 
     return AgentResponse(
-        session_id=resolved_id,
+        session_id=session_id,
         reply=result.reply,
         speech=result.speech,
         tool_calls=result.tool_calls,
@@ -85,52 +240,377 @@ def run_agent(message: str, session_id: str | None) -> AgentResponse:
     )
 
 
+# ==========================================
+# Agent 执行
+# ==========================================
+
+def run_agent(
+    message: str,
+    session_id: str | None,
+    image_url: str | None = None
+) -> AgentResponse:
+
+    resolved_id, session = (
+        sessions.get_or_create(
+            session_id
+        )
+    )
+
+    try:
+
+        # 防止同一个会话并发修改历史
+        with session.lock:
+
+            result = (
+                session.agent.handle_detailed(
+                    message,
+                    image_url=image_url
+                )
+            )
+
+    except ValueError as exc:
+
+        raise HTTPException(
+            status_code=400,
+            detail=str(exc)
+        ) from exc
+
+    except RuntimeError as exc:
+
+        logger.exception(
+            "Agent runtime error"
+        )
+
+        raise HTTPException(
+            status_code=503,
+            detail="Agent service is temporarily unavailable."
+        ) from exc
+
+    except Exception as exc:
+
+        logger.exception(
+            "Agent execution failed"
+        )
+
+        raise HTTPException(
+            status_code=502,
+            detail="Agent execution failed."
+        ) from exc
+
+    return build_agent_response(
+        resolved_id,
+        result
+    )
+
+
+# ==========================================
+# 图片数据处理
+# ==========================================
+
+def prepare_image_data_url(
+    image_base64: str,
+    mime_type: str
+) -> str:
+
+    """
+    验证 Base64 图片并构造 Data URL。
+
+    返回：
+        data:image/jpeg;base64,xxxx
+    """
+
+    if mime_type not in ALLOWED_IMAGE_TYPES:
+
+        raise HTTPException(
+            status_code=400,
+            detail="Unsupported image type."
+        )
+
+    # 允许客户端提交纯 Base64
+    # 或完整的 data:image/...;base64,... 格式
+
+    image_base64 = image_base64.strip()
+
+    if image_base64.startswith("data:"):
+
+        prefix = (
+            f"data:{mime_type};base64,"
+        )
+
+        if not image_base64.startswith(prefix):
+
+            raise HTTPException(
+                status_code=400,
+                detail="Image MIME type mismatch."
+            )
+
+        image_base64 = image_base64[
+            len(prefix):
+        ]
+
+    # Base64 长度预检查
+    max_encoded_length = (
+        (MAX_IMAGE_BYTES + 2) // 3
+    ) * 4
+
+    if len(image_base64) > max_encoded_length:
+
+        raise HTTPException(
+            status_code=413,
+            detail="Image exceeds 10 MB limit."
+        )
+
+    try:
+
+        image_bytes = base64.b64decode(
+            image_base64,
+            validate=True
+        )
+
+    except (
+        binascii.Error,
+        ValueError
+    ) as exc:
+
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid Base64 image data."
+        ) from exc
+
+    if not image_bytes:
+
+        raise HTTPException(
+            status_code=400,
+            detail="Image is empty."
+        )
+
+    if len(image_bytes) > MAX_IMAGE_BYTES:
+
+        raise HTTPException(
+            status_code=413,
+            detail="Image exceeds 10 MB limit."
+        )
+
+    # 检查文件实际格式
+    is_jpeg = image_bytes.startswith(
+        b"\xff\xd8\xff"
+    )
+
+    is_png = image_bytes.startswith(
+        b"\x89PNG\r\n\x1a\n"
+    )
+
+    is_webp = (
+        len(image_bytes) >= 12
+        and image_bytes[:4] == b"RIFF"
+        and image_bytes[8:12] == b"WEBP"
+    )
+
+    format_valid = {
+        "image/jpeg": is_jpeg,
+        "image/png": is_png,
+        "image/webp": is_webp,
+    }
+
+    if not format_valid[mime_type]:
+
+        raise HTTPException(
+            status_code=400,
+            detail="Image content does not match MIME type."
+        )
+
+    return (
+        f"data:{mime_type};base64,"
+        f"{image_base64}"
+    )
+
+
+# ==========================================
+# 服务状态
+# ==========================================
+
 @app.get("/")
 def root():
+
     return {
         "service": "AgentOS Guide Agent",
-        "version": "0.2.0",
+        "version": API_VERSION,
         "status": "running",
+        "capabilities": [
+            "text",
+            "voice",
+            "vision",
+            "tools",
+            "sessions"
+        ]
     }
 
 
-@app.post("/v1/chat", response_model=AgentResponse)
-def v1_chat(request: ChatRequest):
-    return run_agent(request.message, request.session_id)
+# ==========================================
+# 文本对话接口
+# ==========================================
+
+@app.post(
+    "/v1/chat",
+    response_model=AgentResponse
+)
+def v1_chat(
+    request: ChatRequest
+):
+
+    return run_agent(
+        message=request.message,
+        session_id=request.session_id
+    )
 
 
-@app.post("/v1/voice/transcripts", response_model=AgentResponse)
-def voice_transcript(request: VoiceTranscriptRequest):
-    """Accept final ASR text and return reply text plus TTS-ready speech items."""
-    return run_agent(request.transcript, request.session_id)
+# ==========================================
+# 语音识别文本接口
+# ==========================================
+
+@app.post(
+    "/v1/voice/transcripts",
+    response_model=AgentResponse
+)
+def voice_transcript(
+    request: VoiceTranscriptRequest
+):
+
+    """
+    接收 ASR 模块输出的文字。
+
+    返回：
+        reply
+        speech
+        tool_calls
+        state
+    """
+
+    return run_agent(
+        message=request.transcript,
+        session_id=request.session_id
+    )
 
 
-@app.get("/v1/sessions/{session_id}/state")
-def session_state(session_id: str):
-    session = sessions.get(session_id)
+# ==========================================
+# 视觉理解接口
+# ==========================================
+
+@app.post(
+    "/v1/vision/analyze",
+    response_model=AgentResponse
+)
+def vision_analyze(
+    request: VisionRequest
+):
+
+    """
+    接收视觉模块上传的图片。
+
+    处理流程：
+
+    1. 验证图片
+    2. 转换为 Data URL
+    3. 交给 Agent
+    4. 调用 Qwen3-Omni
+    5. 返回理解结果和工具调用信息
+    """
+
+    image_url = prepare_image_data_url(
+        image_base64=request.image_base64,
+        mime_type=request.mime_type
+    )
+
+    return run_agent(
+        message=request.message,
+        session_id=request.session_id,
+        image_url=image_url
+    )
+
+
+# ==========================================
+# 获取会话状态
+# ==========================================
+
+@app.get(
+    "/v1/sessions/{session_id}/state"
+)
+def session_state(
+    session_id: str
+):
+
+    session = sessions.get(
+        session_id
+    )
+
     if session is None:
-        raise HTTPException(status_code=404, detail="Session not found")
-    return session.agent.state.to_dict()
+
+        raise HTTPException(
+            status_code=404,
+            detail="Session not found"
+        )
+
+    with session.lock:
+
+        return session.agent.state.to_dict()
 
 
-@app.delete("/v1/sessions/{session_id}", status_code=204)
-def delete_session(session_id: str):
-    if not sessions.delete(session_id):
-        raise HTTPException(status_code=404, detail="Session not found")
-    return Response(status_code=204)
+# ==========================================
+# 删除会话
+# ==========================================
+
+@app.delete(
+    "/v1/sessions/{session_id}",
+    status_code=204
+)
+def delete_session(
+    session_id: str
+):
+
+    if not sessions.delete(
+        session_id
+    ):
+
+        raise HTTPException(
+            status_code=404,
+            detail="Session not found"
+        )
+
+    return Response(
+        status_code=204
+    )
 
 
-# Backward-compatible v0.1 endpoints. New integrations should use /v1/*.
+# ==========================================
+# 兼容旧版接口
+# ==========================================
+
 LEGACY_SESSION_ID = "legacy-default"
 
 
 @app.get("/state")
 def get_state():
-    _, session = sessions.get_or_create(LEGACY_SESSION_ID)
-    return session.agent.state.to_dict()
+
+    _, session = sessions.get_or_create(
+        LEGACY_SESSION_ID
+    )
+
+    with session.lock:
+
+        return session.agent.state.to_dict()
 
 
 @app.post("/chat")
-def chat(request: ChatRequest):
-    response = run_agent(request.message, LEGACY_SESSION_ID)
-    return {"reply": response.reply, "state": response.state}
+def chat(
+    request: ChatRequest
+):
+
+    response = run_agent(
+        request.message,
+        LEGACY_SESSION_ID
+    )
+
+    return {
+        "reply": response.reply,
+        "state": response.state
+    }

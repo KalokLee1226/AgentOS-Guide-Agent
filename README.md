@@ -1,327 +1,290 @@
 # AgentOS Guide Agent
 
-面向展厅导览机器人的轻量级 AgentOS 原型。项目通过大语言模型的 Tool Calling 能力理解自然语言指令、选择工具并执行导览任务，使用 Robot Adapter 隔离 Agent 逻辑与机器人平台。
+基于 **Qwen3-Omni + NVIDIA DGX Spark** 的多模态展厅导览 Agent 原型。项目负责理解访客的文字和图片请求，规划导航、展品知识查询与语音播报动作，并通过 HTTP API 与视觉、语音及机器人模块对接。
 
-**当前版本：v0.3（新增 DGX Spark 本地部署验证）**
+> 当前为研究与演示原型。导航和播报使用 `MockRobot`，**不代表真实机器人已移动或播放声音**；真实机器人 SDK、ROS2/Isaac Sim 联调尚未完成。
 
-> 当前已在 NVIDIA DGX Spark 上部署 Qwen3-30B-A3B-Instruct-2507-FP8，并成功验证 `navigate_to → query_knowledge → speak` 的完整 **MockRobot** 工具调用流程。真实机器人 SDK、ROS2 导航和 Isaac Sim/仿真联调尚未完成。
+## 1. 已实现与验证
 
-## 1. 已实现功能
+| 能力 | 当前状态 |
+| --- | --- |
+| Qwen3-Omni 本地文本推理 | ✅ 已验证 |
+| 图片输入与图像描述 | ✅ 单图端到端测试通过 |
+| JSON 工具决策与执行 | ✅ 已验证基本流程 |
+| `navigate_to` 模拟导航 | ✅ 已验证 |
+| `query_knowledge` 展品知识查询 | ✅ 已验证 |
+| `speak` 模拟播报 | ✅ 已验证 |
+| 会话 ID、短期记忆、AgentState | ✅ 基本测试通过 |
+| FastAPI 文本、语音转写、视觉接口 | ✅ 已验证 |
+| 真实机器人控制、实际 TTS 播放 | ⏳ 未完成 |
+| 并发压力测试、长期可靠性评测 | ⏳ 未完成 |
 
-- OpenAI-compatible 大模型接口，支持云端和本地模型切换
-- LLM Tool Calling 和多步骤任务执行
-- Agent State 状态管理、短期对话记忆
-- 导航 `navigate_to`、知识查询 `query_knowledge`、播报 `speak`
-- RobotAdapter 接口及 MockRobot 后端
-- FastAPI HTTP 接口
-- NVIDIA DGX Spark 上的 Qwen3-30B FP8 + vLLM 本地推理部署与验证
+当前版本采用 **AgentOS 内部 JSON 决策机制**：模型每轮输出一个 JSON 动作，由 Python 解析、校验动作名称与参数并执行。**不依赖 vLLM 原生 `tool_choice="auto"`**，因为当前 Qwen3-Omni 服务未启用相应解析器。此机制尚不能保证所有输入下都能产生合法 JSON，仍需持续评测。
 
-## 2. 架构与工作流程
+## 2. 架构
 
 ```text
-User / API
-    │
-    ▼
-LLMAgent（规划、短期记忆、AgentState）
-    │ OpenAI-compatible Chat Completions
-    ├──────────► Cloud LLM
-    └──────────► Local vLLM → Qwen3-30B（DGX Spark）
-    │
-    ▼ Tool Calling
-Toolkit
-    ├── navigate_to(poi_id) ──► RobotAdapter → MockRobot
-    ├── query_knowledge(poi_id) → 本地展品知识
-    └── speak(text) ──────────► RobotAdapter → MockRobot
+文本请求 ──────────────┐
+ASR 转写文本 ─────────┤
+图片（Base64）─────────┤
+                     ▼
+              FastAPI (8000)
+                     │ session_id
+                     ▼
+              LLMAgent + AgentState
+                     │ OpenAI-compatible API
+                     ▼
+            Qwen3-Omni / vLLM (8002)
+                     │ JSON: final / tool action
+                     ▼
+               Agent 工具执行层
+                ├── navigate_to → RobotAdapter → MockRobot
+                ├── query_knowledge → 本地展品知识
+                └── speak → 语音工具 / MockRobot
+                     │
+                     ▼
+       reply / speech / tool_calls / state
 ```
 
-例：输入“带我去展品1并做介绍”，Agent 可依次调用导航、查询和播报工具，并更新当前展品位置与访问记录。
-
-**说明：** 现在的导航与播报为 Mock 执行，并不代表机器人已真实移动或播放声音。
+职责分工：视觉模块采集和编码图片，AgentOS 调用 Omni 理解；语音模块将 ASR 文本传入 AgentOS，并可将 `reply` 送给外部 TTS；机器人控制通过 RobotAdapter 对接。普通文本或图片提问默认不触发 `speak`，明确请求语音播报时才允许该工具。
 
 ## 3. 项目结构
 
 ```text
 agentos_demo/
 ├── agent/
-│   ├── llm_agent.py        # LLM 客户端、工具调用、多轮记忆
-│   ├── prompt.py           # 系统提示词
-│   ├── state.py            # Agent 状态
-│   ├── toolkit.py          # 工具注册与分发
+│   ├── llm_agent.py       # Omni 调用、JSON 决策、会话记忆
+│   ├── prompt.py          # 导览行为及 JSON 输出约束
+│   ├── state.py           # current_poi / visited_pois / status
+│   ├── toolkit.py         # 工具定义与执行分发
 │   └── rule_agent.py
 ├── robot/
-│   ├── base.py             # RobotAdapter 抽象接口
-│   ├── factory.py          # Robot 后端选择
-│   └── mock_robot.py       # 模拟机器人
+│   ├── base.py           # RobotAdapter 抽象
+│   ├── factory.py        # 后端选择
+│   └── mock_robot.py     # 模拟机器人
 ├── tools/
 │   ├── navigation.py
 │   ├── knowledge.py
 │   └── speech.py
 ├── tests/
 ├── examples/
-├── main.py                # 命令行交互入口
-├── api_server.py          # FastAPI 入口
+├── api_server.py         # HTTP API
+├── main.py               # 命令行入口
 ├── requirements.txt
 ├── .env.example
 └── README.md
 ```
 
-`robot/factory.py` 支持 `ROBOT_BACKEND=mock`。`tienkung` 为预留目标，仓库当前版本尚未提供可运行的 `robot/tienkung_robot.py`，请勿直接切换。
+## 4. 已验证的 DGX Spark 环境
 
-## 4. 快速开始：AgentOS
+| 配置 | 值 |
+| --- | --- |
+| 硬件 | NVIDIA DGX Spark / GB10 / ARM64 |
+| 推理容器 | `vllm/vllm-omni:v0.3.2.0` |
+| 容器中的 vLLM | `0.32.0` |
+| 容器名称 | `agentos-omni-thinker` |
+| Served model ID | `/models/Qwen3-Omni` |
+| vLLM API | `http://127.0.0.1:8002/v1` |
+| AgentOS API | `http://127.0.0.1:8000` |
+| 模型上下文上限 | `2048` tokens（当前配置） |
+| Robot backend | `mock` |
 
-要求：Python 3.11/3.12、可访问的 OpenAI-compatible LLM 服务。
+当前容器已使用 `--omni`、`--deploy-config /config/thinker.yaml` 等参数部署成功。**已有容器不要重复 `docker run`**；若需要重建容器，应先完整保存模型挂载、部署配置和启动参数。共享 Spark 上不要擅自停止其他项目服务。
+
+## 5. 环境配置
+
+在项目目录中创建 Python 虚拟环境并安装依赖：
 
 ```bash
-cd ~/projects/agentos_demo  # 按实际仓库路径调整
+cd /home/nvidia/projects/agentos_demo
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install -r requirements.txt
 ```
 
-创建本机配置文件 `.env`（不要提交密钥）：
+创建本机 `.env`（**不要提交到 GitHub**）：
 
 ```dotenv
-LLM_BASE_URL=http://127.0.0.1:8001/v1
+LLM_BASE_URL=http://127.0.0.1:8002/v1
 LLM_API_KEY=local
-LLM_MODEL=Qwen3-30B
+LLM_MODEL=/models/Qwen3-Omni
 ROBOT_BACKEND=mock
 ```
 
-启动命令行 Agent：
+`local` 是本地无鉴权模型接口使用的占位 Key，不代表已配置 API 鉴权。若以后切换到云端服务，应设置相应地址、模型及真实密钥，并确保 Agent 使用的 JSON 输出协议与目标模型兼容。
+
+## 6. 日常启动与停止
+
+### 6.1 检查 / 启动已有 Omni 容器
 
 ```bash
-source .venv/bin/activate
-python main.py
+docker ps -a --filter name=agentos-omni-thinker
+
+# 只有在容器停止时才执行：
+docker start agentos-omni-thinker
+
+# 检查模型是否就绪：
+curl -f http://127.0.0.1:8002/v1/models
 ```
 
-输入 `带我去展品1并做介绍` 测试；输入 `quit` 退出。
-
-> 如果 Shell 中已设置了同名环境变量，它们可能优先于 `.env` 生效。可在运行前检查环境变量，或按需显式传入 `LLM_BASE_URL=... LLM_MODEL=... ROBOT_BACKEND=mock python main.py`。
-
-### 云端模型切换
-
-更改 `.env` 中的 `LLM_BASE_URL`、`LLM_MODEL` 及 `LLM_API_KEY`（或 `DASHSCOPE_API_KEY`）即可，无需修改 `llm_agent.py`。云端密钥不要写进 README、提交到 GitHub 或发到公开日志。
-
-## 5. DGX Spark 本地模型部署（已验证）
-
-以下步骤记录本项目 **2026-10-12** 在实验室 DGX Spark 上验证成功的配置，其他机器/驱动组合需要重新确认兼容性。
-
-| 项目 | 已验证配置 |
-| --- | --- |
-| 设备 | NVIDIA DGX Spark / GB10 / ARM64 |
-| 系统 Python | 3.12.3 |
-| NVIDIA 驱动 | 580.178.04 |
-| 推理镜像 | `nvcr.io/nvidia/vllm:26.02-py3` |
-| vLLM | 0.15.1（该镜像内） |
-| 模型 | `Qwen/Qwen3-30B-A3B-Instruct-2507-FP8` |
-| 模型来源 | ModelScope |
-| 端口 | Spark 本机 `127.0.0.1:8001` |
-| 容器名称 | `agentos-qwen30b` |
-| 最大上下文 | 8192 |
-| 工具解析器 | `hermes` |
-
-### 5.1 前置检查
+容器显示 `Up` 不一定意味着模型加载完成；可检查：
 
 ```bash
-uname -m
-nvidia-smi
-docker --version
-docker info --format '{{json .Runtimes}}'
-df -h ~
+docker logs --tail 50 agentos-omni-thinker
 ```
 
-需确认主机能正常使用 Docker NVIDIA runtime，且磁盘、统一内存充足。**不要为了部署 AgentOS 升级共享主机驱动或停止其他项目容器。**
-
-### 5.2 拉取 vLLM 镜像
+### 6.2 启动 AgentOS API
 
 ```bash
-docker pull --platform linux/arm64 nvcr.io/nvidia/vllm:26.02-py3
-```
-
-可用以下命令确认 GPU 能被容器内的 PyTorch 识别：
-
-```bash
-docker run --rm --gpus all --entrypoint python3 \
-  nvcr.io/nvidia/vllm:26.02-py3 \
-  -c "import torch; print(torch.cuda.is_available()); print(torch.cuda.get_device_name(0))"
-```
-
-### 5.3 从 ModelScope 下载模型
-
-如果不能直接访问 Hugging Face，可使用 ModelScope。创建独立的下载虚拟环境：
-
-```bash
-mkdir -p ~/models
-python3 -m venv ~/models/.download-venv
-source ~/models/.download-venv/bin/activate
-python -m pip install modelscope -i https://pypi.tuna.tsinghua.edu.cn/simple
-```
-
-下载到固定路径：
-
-```python
-from modelscope import snapshot_download
-
-snapshot_download(
-    model_id="Qwen/Qwen3-30B-A3B-Instruct-2507-FP8",
-    local_dir="/home/nvidia/models/Qwen3-30B-A3B-Instruct-2507-FP8",
-)
-```
-
-可以保存为临时下载脚本后运行。大文件建议在 `tmux` 会话中下载，以减少 SSH 断连影响。完成后检查模型配置及多个 `.safetensors` 权重分片：
-
-```bash
-du -sh ~/models/Qwen3-30B-A3B-Instruct-2507-FP8
-ls -lh ~/models/Qwen3-30B-A3B-Instruct-2507-FP8
-```
-
-### 5.4 首次创建 vLLM 容器
-
-下面是**已成功验证**的容器命令，必须保留自动工具调用配置。首次创建执行一次即可；再次使用请看第 6 节。
-
-```bash
-docker run -d \
-  --name agentos-qwen30b \
-  --gpus all \
-  --ipc=host \
-  -p 127.0.0.1:8001:8000 \
-  -v /home/nvidia/models/Qwen3-30B-A3B-Instruct-2507-FP8:/models/qwen:ro \
-  --entrypoint vllm \
-  nvcr.io/nvidia/vllm:26.02-py3 \
-  serve /models/qwen \
-  --served-model-name Qwen3-30B \
-  --host 0.0.0.0 \
-  --port 8000 \
-  --dtype auto \
-  --max-model-len 8192 \
-  --gpu-memory-utilization 0.65 \
-  --enable-auto-tool-choice \
-  --tool-call-parser hermes
-```
-
-- `--entrypoint vllm`：显式指定命令入口，避免重复 `vllm serve` 参数解析。
-- `--enable-auto-tool-choice` + `--tool-call-parser hermes`：允许 Agent 使用 `tool_choice="auto"`。
-- 仅向 Spark 本机开放 `8001`，避免直接将无认证的推理接口暴露到局域网。
-- `--gpu-memory-utilization 0.65` 是 vLLM 的内存预算配置，并不等于整个系统最多用 65% 内存。
-- 首次加载 FP8/MoE 权重可能耗时数分钟，容器显示 `Up` 不代表模型已经就绪。
-
-验证：
-
-```bash
-docker logs -f --tail 50 agentos-qwen30b
-# 看到 Application startup complete. 后按 Ctrl+C 退出日志查看
-curl -f http://127.0.0.1:8001/health
-curl -sS http://127.0.0.1:8001/v1/models
-```
-
-## 6. 日常启动与停止（推荐收藏）
-
-适用于**模型权重和容器都已经部署好**的 Spark，不需要再次下载模型，也不需要再次执行 `docker run`。
-
-### 6.1 每次使用时
-
-```bash
-# 1. SSH 登录 Spark
-# 2. 查看已有容器
-docker ps -a --filter name=agentos-qwen30b
-
-# 3. 若容器未运行，启动现有容器
-docker start agentos-qwen30b
-
-# 4. 等待服务初始化完成
-docker logs --tail 30 agentos-qwen30b
-curl -f http://127.0.0.1:8001/health
-
-# 5. 启动 AgentOS
-cd ~/projects/agentos_demo
-source .venv/bin/activate
-python main.py
-```
-
-如果健康检查暂时失败，等待模型加载，不要重复执行 `docker run`。必要时查看 `docker logs -f agentos-qwen30b`。
-
-### 6.2 结束使用时
-
-在 AgentOS 交互界面输入：
-
-```text
-quit
-```
-
-这只会退出 AgentOS，不会停止后台 vLLM 服务。在**确认无人共用当前模型服务**后，若确实需要释放内存，可以执行：
-
-```bash
-docker stop agentos-qwen30b
-```
-
-SSH 断连通常不影响已使用 `-d` 启动的容器；容器是否持续运行应以 `docker ps` 为准。
-
-## 7. 工具调用验证结果
-
-2026-10-12，在 Spark 本地模型和 MockRobot 下，输入：
-
-```text
-带我去展品1并做介绍
-```
-
-观察到模型自主触发并成功执行：
-
-```text
-navigate_to({"poi_id": "exhibit_1"})
-query_knowledge({"poi_id": "exhibit_1"})
-speak({"text": "..."})
-```
-
-三项工具均返回 `success: True`，最终状态包括：
-
-```text
-current_poi  : exhibit_1
-visited_pois : ['exhibit_1']
-status       : idle
-```
-
-这证明了**单次测试下**的自然语言指令 → 本地 LLM 工具调用 → MockRobot 执行 → 状态更新闭环；尚不构成复杂任务可靠性、真实导航或物理语音播报的验证。
-
-## 8. FastAPI（可选）
-
-```bash
-cd ~/projects/agentos_demo
+cd /home/nvidia/projects/agentos_demo
 source .venv/bin/activate
 python -m uvicorn api_server:app --host 127.0.0.1 --port 8000
 ```
 
-本机 API 文档：`http://127.0.0.1:8000/docs`。
+另开一个终端检查：
 
-主要接口：`POST /v1/chat`、`POST /v1/voice/transcripts`、`GET /v1/sessions/{session_id}/state`。
+```bash
+curl http://127.0.0.1:8000/
+```
 
-注意区分：AgentOS FastAPI 使用 `8000`（本机示例），vLLM 映射使用 Spark 本机 `8001`。如需远程访问，请优先使用 SSH 端口转发和适当的访问控制。
+交互式 API 文档（在 Spark 本机打开）：`http://127.0.0.1:8000/docs`。
 
-## 9. 常见问题
+### 6.3 停止
 
-| 现象 | 优先检查 |
+- AgentOS API 前台终端按 `Ctrl+C`，仅停止 API。
+- SSH 或 VS Code 断开通常不会停止后台 Docker 容器。
+- 仅在确认无人使用该共享模型服务时，才执行 `docker stop agentos-omni-thinker`。
+- 重新运行 API 前先确认 `8000` 端口没有旧进程；修改 Python 源码后需重启未启用热重载的 API。
+
+## 7. HTTP API
+
+所有示例均为 Spark **本机访问**。接口响应统一包含：
+
+```json
+{
+  "session_id": "会话标识",
+  "reply": "面向访客的文字回答",
+  "speech": [],
+  "tool_calls": [],
+  "state": {
+    "current_poi": null,
+    "visited_pois": [],
+    "status": "idle"
+  }
+}
+```
+
+`speech` 是工具返回的播报文本列表，**不等于真实音频**；`tool_calls` 记录执行动作及结果。相同 `session_id` 用于延续上下文，不传则创建新会话。会话数据目前只存于 API 进程内存，重启即丢失。
+
+### 7.1 文本对话 `POST /v1/chat`
+
+```bash
+curl -sS --max-time 180 -X POST http://127.0.0.1:8000/v1/chat \
+  -H 'Content-Type: application/json' \
+  -d '{"message":"请介绍一下1号展品。"}'
+```
+
+可选字段：`session_id`、`source`（`text` / `voice` / `robot` / `other`）。现阶段 `source` 作为来源标记接收，并不改变工具权限策略。
+
+### 7.2 ASR 文本 `POST /v1/voice/transcripts`
+
+```bash
+curl -sS --max-time 180 -X POST http://127.0.0.1:8000/v1/voice/transcripts \
+  -H 'Content-Type: application/json' \
+  -d '{"transcript":"请介绍一下1号展品。"}'
+```
+
+语音组读取响应中的 `reply` 并交给其 TTS 服务即可。`speak` 是机器人播报工具，由明确播报指令触发；请勿假定所有请求都会产生 `speech`。
+
+### 7.3 视觉分析 `POST /v1/vision/analyze`
+
+请求字段：
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `message` | string | 问题，默认“请描述这张图片。” |
+| `image_base64` | string | 图片 Base64，或完整 Data URL |
+| `mime_type` | string | `image/jpeg`、`image/png`、`image/webp` |
+| `session_id` | string / null | 可选，会话延续 |
+
+当前单张图片限制为 **10 MB**（原始解码后大小）。服务会检查 Base64 格式和基本图片文件头。
+
+示例（需在当前 Python 环境安装 `requests`）：
+
+```python
+import base64
+import requests
+
+with open("/home/nvidia/test_small.jpg", "rb") as f:
+    encoded = base64.b64encode(f.read()).decode("utf-8")
+
+response = requests.post(
+    "http://127.0.0.1:8000/v1/vision/analyze",
+    json={
+        "message": "请描述这张图片中的主要内容。",
+        "image_base64": encoded,
+        "mime_type": "image/jpeg",
+    },
+    timeout=180,
+)
+response.raise_for_status()
+print(response.json()["reply"])
+```
+
+视觉组负责提供真实图片；AgentOS 负责将图片和文字发给 Omni。默认只返回文字，不主动导航或播报。图片数据在当前请求结束后从对话历史移除，后续追问可能需要重新提供图片。
+
+### 7.4 会话状态及删除
+
+```text
+GET    /v1/sessions/{session_id}/state
+DELETE /v1/sessions/{session_id}
+```
+
+另保留兼容接口 `GET /state` 与 `POST /chat`。后续集成优先使用 `/v1/*`。
+
+## 8. 已完成的端到端测试（2026-11-13）
+
+| 场景 | 观察到的结果 |
 | --- | --- |
-| `Connection refused` / 连接重置 | `docker ps`、`docker logs`；模型可能尚未完成加载 |
-| `400: "auto" tool choice requires...` | vLLM 必须使用 `--enable-auto-tool-choice --tool-call-parser hermes` 启动 |
-| `No LLM API key configured` | 检查 `.env`、`LLM_BASE_URL` 和环境变量优先级 |
-| `load_dotenv()` 在 `python - <<'PY'` 中报 `AssertionError` | 在临时脚本中明确使用 `load_dotenv(".env", override=True)`；正常 `main.py` 不一定受此影响 |
-| SSH 断开 | 重新连接后检查容器；不需要再次下载模型 |
-| 内存占用高 | Spark 为 CPU/GPU 统一内存架构；结合 `free -h` 的 `available`、`nvidia-smi` 和实际工作负载判断 |
-| Github/Hugging Face 超时 | 使用可达镜像源、ModelScope 或离线传输，不要擅自更改共享服务器的全局代理 |
+| “你好，请介绍一下你自己。” | 返回完整 `reply`，`speech=[]`、`tool_calls=[]` |
+| “请带我去1号展品。” | `navigate_to(exhibit_1)` 成功；更新 `current_poi` 和 `visited_pois`；随后查询知识 |
+| “请介绍一下1号展品。” | `query_knowledge(exhibit_1)` 成功，无不必要播报 |
+| “请语音播报一下1号展品的介绍。” | `query_knowledge → speak → final` |
+| 同会话追问“那这个展品主要涉及哪些技术？” | 正确关联前一轮的1号展品 |
+| 上传测试图片 | HTTP 200；返回具体图像描述；`speech=[]`、`tool_calls=[]` |
 
-## 10. 本地开发与 Spark 同步
+上述是少量功能性验证，不代表模型识别准确率、工具调用成功率或安全性已完成系统评测。
 
-开发以本地 WSL Git 工作区为准，推送到 GitHub；Spark 目前因 GitHub 访问超时，使用 MobaXterm SFTP 或 `rsync` 同步必要的代码和 README。
+## 9. 联调与端口安全
 
-同步时**不要覆盖** Spark 的 `.env`、`.venv`、模型目录或 Docker 数据。Spark 当前的项目源码位于 `~/projects/agentos_demo`，是通过源码压缩包部署的，不含完整 Git 历史，因此不能直接在该目录使用 `git pull`。
+- `8002`：Omni 推理接口，供 AgentOS 调用。当前 Docker 端口映射曾显示 `0.0.0.0:8002`，**可能在可达网络上对外监听**；应由管理员核查防火墙和访问控制，避免未鉴权推理接口暴露。
+- `8000`：AgentOS API。当前绑定 `127.0.0.1`，仅本机可访问。
+- SSH Remote-SSH 或端口转发可供开发调试；VS Code 自动端口转发不等于已经向其他设备开放服务。
+- 正式供视觉组、语音组访问前，应配置受控网络入口、鉴权、请求体大小限制、超时及访问日志。不要把无认证 API 直接暴露到公网。
+- 机器人控制仍为 `ROBOT_BACKEND=mock`；切换真实后端前必须完成安全测试和权限控制。
+
+## 10. 常见问题
+
+| 现象 | 排查建议 |
+| --- | --- |
+| `curl: (7) Failed to connect` | 检查地址、端口、`docker ps` 和 API 是否已启动 |
+| `400 "auto" tool choice requires ...` | 当前 AgentOS 应使用 JSON 决策版 `llm_agent.py`，不向 Omni 发送 `tool_choice="auto"` |
+| `502 Agent execution failed` | 查看 Uvicorn 运行终端的 Traceback，以及 Omni 容器日志 |
+| JSON 动作格式错误 | 检查模型返回内容、上下文长度与系统 Prompt；代码会尝试重新要求 JSON |
+| 图片报 `400` / `413` | 检查 Base64、MIME 类型、文件内容及 10 MB 限制 |
+| 模型上下文超限 | 当前最大 2048 tokens；减少历史消息、图片复杂度和提示词长度 |
+| 修改代码没有生效 | 重启 AgentOS API，而非重复创建 Omni 容器 |
+| 查询后 `current_poi=null` | 仅知识查询不会移动机器人；且新 `session_id` 对应独立状态 |
+| `ModuleNotFoundError: requests` | `requests` 只用于上述 Python 测试脚本，可安装到项目虚拟环境 |
 
 ## 11. 后续计划
 
-- 多轮导览任务、错误恢复及 Tool Calling 可靠性测试
-- 记录本地推理延迟、内存占用和模型对比数据
-- 完善 RobotAdapter，接入天工机器人 SDK / ROS2
-- 在可用的仿真环境中验证 Agent 与机器人执行链路
-- 结合语音识别、真实播报、导航与视觉模块
+1. 视觉组与语音组跨设备接口联调，明确会话 ID 和 TTS 消费约定。
+2. 多轮长对话、无效 JSON、失败工具、并发请求和长时间运行评测。
+3. 完善展品 ID 校验、鉴权、访问审计与会话持久化。
+4. RobotAdapter 接入真实机器人 SDK / ROS2，并进行仿真与安全验证。
+5. 记录推理延迟、端到端响应时间、显存/统一内存及工具调用成功率。
 
 ---
 
-**用途说明：** 本项目目前用于课程实践、研究与原型验证。真实机器人动作和仿真接口仍需独立测试；请勿将 Mock 成功结果视为真实机器人安全验证。
+**用途说明：** 本仓库用于研究与原型演示。Mock 工具返回成功不等于真实硬件动作或语音播放成功；所有真实机器人动作应经过独立的控制和安全验证。
