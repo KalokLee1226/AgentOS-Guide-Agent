@@ -1,5 +1,6 @@
 import base64
 import binascii
+import io
 import logging
 
 from threading import Lock, RLock
@@ -8,6 +9,7 @@ from uuid import uuid4
 
 from fastapi import FastAPI, HTTPException, Response
 from pydantic import BaseModel, Field
+from PIL import Image, ImageOps, UnidentifiedImageError
 
 from agent.llm_agent import LLMAgent
 
@@ -29,6 +31,13 @@ ALLOWED_IMAGE_TYPES = {
 
 # 图片最大 10 MB
 MAX_IMAGE_BYTES = 10 * 1024 * 1024
+
+# Omni 当前 max_model_len=2048
+# 图片最长边限制为 640 像素
+MAX_IMAGE_SIDE = 640
+
+# 图片最大像素数量，防止超大图片耗尽内存
+MAX_IMAGE_PIXELS = 25_000_000
 
 
 # ==========================================
@@ -304,7 +313,7 @@ def run_agent(
 
 
 # ==========================================
-# 图片数据处理
+# 图片数据处理（新增自动缩放）
 # ==========================================
 
 def prepare_image_data_url(
@@ -313,12 +322,20 @@ def prepare_image_data_url(
 ) -> str:
 
     """
-    验证 Base64 图片并构造 Data URL。
+    验证 Base64 图片，并根据分辨率自动缩放。
 
-    返回：
-        data:image/jpeg;base64,xxxx
+    处理流程：
+
+    1. 验证 MIME 类型
+    2. 解码 Base64
+    3. 检查文件大小
+    4. 检查实际图片格式
+    5. 检查图片分辨率
+    6. 超过 640 像素时等比例缩小
+    7. 转换为 Data URL
     """
 
+    # 验证 MIME 类型
     if mime_type not in ALLOWED_IMAGE_TYPES:
 
         raise HTTPException(
@@ -326,16 +343,12 @@ def prepare_image_data_url(
             detail="Unsupported image type."
         )
 
-    # 允许客户端提交纯 Base64
-    # 或完整的 data:image/...;base64,... 格式
-
+    # 允许纯 Base64 或完整 Data URL
     image_base64 = image_base64.strip()
 
     if image_base64.startswith("data:"):
 
-        prefix = (
-            f"data:{mime_type};base64,"
-        )
+        prefix = f"data:{mime_type};base64,"
 
         if not image_base64.startswith(prefix):
 
@@ -344,9 +357,7 @@ def prepare_image_data_url(
                 detail="Image MIME type mismatch."
             )
 
-        image_base64 = image_base64[
-            len(prefix):
-        ]
+        image_base64 = image_base64[len(prefix):]
 
     # Base64 长度预检查
     max_encoded_length = (
@@ -360,6 +371,7 @@ def prepare_image_data_url(
             detail="Image exceeds 10 MB limit."
         )
 
+    # Base64 解码
     try:
 
         image_bytes = base64.b64decode(
@@ -367,10 +379,7 @@ def prepare_image_data_url(
             validate=True
         )
 
-    except (
-        binascii.Error,
-        ValueError
-    ) as exc:
+    except (binascii.Error, ValueError) as exc:
 
         raise HTTPException(
             status_code=400,
@@ -391,7 +400,10 @@ def prepare_image_data_url(
             detail="Image exceeds 10 MB limit."
         )
 
-    # 检查文件实际格式
+    # ======================================
+    # 检查图片实际格式
+    # ======================================
+
     is_jpeg = image_bytes.startswith(
         b"\xff\xd8\xff"
     )
@@ -419,10 +431,108 @@ def prepare_image_data_url(
             detail="Image content does not match MIME type."
         )
 
-    return (
-        f"data:{mime_type};base64,"
-        f"{image_base64}"
-    )
+    # ======================================
+    # 自动图片缩放
+    # ======================================
+
+    try:
+
+        with Image.open(io.BytesIO(image_bytes)) as source:
+
+            width, height = source.size
+
+            # 防止图片像素数量过大
+            if width * height > MAX_IMAGE_PIXELS:
+
+                raise HTTPException(
+                    status_code=413,
+                    detail="Image pixel count exceeds safety limit."
+                )
+
+            # 确认图片可以正常解码
+            source.load()
+
+            # 小图片直接返回，不重复压缩
+            if max(width, height) <= MAX_IMAGE_SIDE:
+
+                return (
+                    f"data:{mime_type};base64,"
+                    f"{image_base64}"
+                )
+
+            # 处理 EXIF 方向
+            image = ImageOps.exif_transpose(source)
+
+            # 等比例缩放
+            image.thumbnail(
+                (MAX_IMAGE_SIDE, MAX_IMAGE_SIDE),
+                Image.Resampling.LANCZOS
+            )
+
+            # ==================================
+            # 转换为 RGB
+            # ==================================
+
+            if image.mode != "RGB":
+
+                image = image.convert("RGBA")
+
+                background = Image.new(
+                    "RGBA",
+                    image.size,
+                    "white"
+                )
+
+                background.alpha_composite(image)
+
+                image = background.convert("RGB")
+
+            # ==================================
+            # 转换为 JPEG
+            # ==================================
+
+            buffer = io.BytesIO()
+
+            image.save(
+                buffer,
+                format="JPEG",
+                quality=85,
+                optimize=True
+            )
+
+            resized_bytes = buffer.getvalue()
+
+            resized_base64 = base64.b64encode(
+                resized_bytes
+            ).decode("ascii")
+
+            logger.info(
+                "Vision image resized: %dx%d -> %dx%d",
+                width,
+                height,
+                image.width,
+                image.height
+            )
+
+            return (
+                "data:image/jpeg;base64,"
+                f"{resized_base64}"
+            )
+
+    except HTTPException:
+        raise
+
+    except (
+        UnidentifiedImageError,
+        OSError,
+        ValueError,
+        Image.DecompressionBombError
+    ) as exc:
+
+        raise HTTPException(
+            status_code=400,
+            detail="Image cannot be decoded."
+        ) from exc
 
 
 # ==========================================
@@ -510,10 +620,11 @@ def vision_analyze(
     处理流程：
 
     1. 验证图片
-    2. 转换为 Data URL
-    3. 交给 Agent
-    4. 调用 Qwen3-Omni
-    5. 返回理解结果和工具调用信息
+    2. 自动缩放图片
+    3. 转换为 Data URL
+    4. 交给 Agent
+    5. 调用 Qwen3-Omni
+    6. 返回识别结果和工具调用信息
     """
 
     image_url = prepare_image_data_url(
