@@ -1,4 +1,8 @@
-from tools.navigation import navigate_to
+from tools.navigation import (
+    navigate_to,
+    get_navigation_status,
+    cancel_navigation,
+)
 from tools.knowledge import query_knowledge
 from tools.speech import speak
 
@@ -18,6 +22,30 @@ TOOLS_SPEC = [
                     }
                 },
                 "required": ["poi_id"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_navigation_status",
+            "description": "Get the current robot navigation status.",
+            "parameters": {
+                "type": "object",
+                "properties": {},
+                "required": []
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "cancel_navigation",
+            "description": "Cancel the current navigation task.",
+            "parameters": {
+                "type": "object",
+                "properties": {},
+                "required": []
             }
         }
     },
@@ -60,6 +88,8 @@ TOOLS_SPEC = [
 
 TOOLS = {
     "navigate_to": navigate_to,
+    "get_navigation_status": get_navigation_status,
+    "cancel_navigation": cancel_navigation,
     "query_knowledge": query_knowledge,
     "speak": speak,
 }
