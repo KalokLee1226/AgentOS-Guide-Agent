@@ -49,6 +49,8 @@ class LLMAgent:
 
     ALLOWED_ACTIONS = {
         "navigate_to",
+        "get_navigation_status",
+        "cancel_navigation",
         "query_knowledge",
         "speak",
         "final"
@@ -288,6 +290,20 @@ class LLMAgent:
                 "Tool arguments must be an object."
             )
 
+        if action in {
+            "get_navigation_status",
+            "cancel_navigation"
+        }:
+            if arguments:
+                raise ValueError(
+                    "This action does not accept arguments."
+                )
+
+            return {
+                "action": action,
+                "arguments": {}
+            }
+
         required_key = self.TOOL_ARGUMENTS[
             action
         ]
@@ -409,7 +425,10 @@ class LLMAgent:
         state_prompt = build_state_prompt(
             self.state.current_poi,
             self.state.visited_pois,
-            self.state.status
+            self.state.status,
+            target_poi=self.state.target_poi,
+            navigation_status=self.state.navigation_status,
+            navigation_task_id=self.state.navigation_task_id
         )
 
         return [
@@ -466,22 +485,16 @@ class LLMAgent:
             arguments
         )
 
-        # 导航成功才更新位置
-        if (
-            action == "navigate_to"
-            and isinstance(result, dict)
-            and result.get("success")
-        ):
-
-            poi_id = result.get(
-                "poi_id"
+        if action in {
+            "navigate_to",
+            "get_navigation_status",
+            "cancel_navigation"
+        }:
+            self.state.update_navigation(
+                action,
+                result,
+                arguments
             )
-
-            if poi_id:
-
-                self.state.set_current_poi(
-                    poi_id
-                )
 
         return result
 

@@ -28,6 +28,9 @@ class RuleAgent:
             if not nav_result.get("success"):
                 return nav_result
 
+            if nav_result.get("status") != "arrived":
+                return nav_result
+
             knowledge_result = execute_tool(
                 "query_knowledge",
                 {
