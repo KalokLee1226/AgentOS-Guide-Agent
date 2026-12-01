@@ -164,3 +164,18 @@ def build_state_prompt(
         f"navigation_task_id={navigation_task_id}\n"
         "Do not invent state changes."
     )
+
+
+SYSTEM_PROMPT += """
+
+ADDITIONAL NAVIGATION SAFETY RULES:
+
+- Never start navigation when localization is unavailable.
+- A navigation request being accepted does not confirm arrival.
+- Do not invent POI identifiers or physical coordinates.
+- Do not report the robot as stopped without confirmation.
+- An unknown navigation state must not be treated as idle.
+- Never automatically retry an uncertain navigation start.
+- If navigation is blocked or unavailable, explain the reason.
+- Physical movement requires the existing external authorization.
+"""

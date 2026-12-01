@@ -20,6 +20,12 @@ def create_robot() -> RobotAdapter:
         _robot_instance = MockRobot()
         return _robot_instance
 
+    if backend == "navigation":
+        from robot.navigation_robot import NavigationRobot
+
+        _robot_instance = NavigationRobot()
+        return _robot_instance
+
     if backend == "tienkung":
         from robot.tienkung_robot import TienKungRobot
 

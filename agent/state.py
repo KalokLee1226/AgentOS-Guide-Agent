@@ -10,6 +10,11 @@ class AgentState:
         # Navigation execution state
         self.navigation_status = "idle"
         self.navigation_task_id = None
+        self.localized = None
+        self.can_start = None
+        self.pose = None
+        self.distance_to_goal = None
+        self.stop_confirmed = None
 
     def set_current_poi(self, poi_id: str):
         self.current_poi = poi_id
@@ -24,6 +29,37 @@ class AgentState:
                           arguments: dict):
 
         if not isinstance(result, dict):
+            return
+
+        for field in (
+            "localized",
+            "can_start",
+            "pose",
+            "distance_to_goal",
+            "stop_confirmed"
+        ):
+            if field in result:
+                setattr(self, field, result[field])
+
+        if result.get("error_code") in {
+            "COMMUNICATION_ERROR",
+            "TASK_MISMATCH",
+            "INVALID_START_RESPONSE",
+            "START_UNCONFIRMED"
+        }:
+            self.navigation_status = "unknown"
+            self.can_start = None
+            self.localized = None
+            self.pose = None
+            self.distance_to_goal = None
+            self.stop_confirmed = None
+            return
+
+        if result.get("error_code") in {
+            "INVALID_POI",
+            "MOTION_DISABLED",
+            "NOT_READY"
+        }:
             return
 
         nav_status = result.get("status")
@@ -74,6 +110,8 @@ class AgentState:
 
             if result.get("success"):
                 self.navigation_status = nav_status or "unknown"
+            else:
+                self.navigation_status = nav_status or "unknown"
 
     def to_dict(self):
         return {
@@ -83,4 +121,9 @@ class AgentState:
             "status": self.status,
             "navigation_status": self.navigation_status,
             "navigation_task_id": self.navigation_task_id,
+            "localized": self.localized,
+            "can_start": self.can_start,
+            "pose": self.pose,
+            "distance_to_goal": self.distance_to_goal,
+            "stop_confirmed": self.stop_confirmed,
         }
