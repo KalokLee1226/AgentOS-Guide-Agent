@@ -274,7 +274,9 @@ def run_agent(
         # 防止同一个会话并发修改历史
         with session.lock:
 
-            session.agent.navigation_cancel_event.clear()
+            with NAVIGATION_COMMAND_LOCK:
+                session.agent.navigation_stop_result = None
+                session.agent.navigation_cancel_event.clear()
 
             result = (
                 session.agent.handle_detailed(
@@ -602,6 +604,63 @@ def voice_transcript(
         state
     """
 
+    # Deterministic voice cancellation.
+    import re
+
+    normalized = re.sub(
+        r"[\\s，。！？、,.!?]+",
+        "",
+        request.transcript
+    ).lower()
+
+    stop_commands = {
+        "停止",
+        "停下",
+        "停下来",
+        "停止导航",
+        "取消导航",
+        "取消任务",
+        "不要走了",
+        "别走了",
+        "请停止导航",
+        "请停下",
+        "stop",
+        "stopnavigation"
+    }
+
+    if normalized in stop_commands:
+        resolved_id, session = sessions.get_or_create(
+            request.session_id
+        )
+
+        stopped = stop_navigation()
+
+        # Do not wait for the occupied session lock.
+        # Return a conservative state snapshot.
+        state = session.agent.state.to_dict()
+        state.update({
+            "navigation_status": stopped["status"],
+            "navigation_task_id": None if stopped["success"]
+                else state.get("navigation_task_id"),
+            "stop_confirmed": stopped["success"],
+            "can_start": (
+                stopped["result"].get("can_start")
+                if stopped["success"] else None
+            )
+        })
+
+        return AgentResponse(
+            session_id=resolved_id,
+            reply=stopped["reply"],
+            speech=[],
+            tool_calls=[{
+                "name": "cancel_navigation",
+                "arguments": {},
+                "result": stopped["result"]
+            }],
+            state=state
+        )
+
     return run_agent(
         message=request.transcript,
         session_id=request.session_id
@@ -736,14 +795,32 @@ def chat(
 
 @app.post("/v1/navigation/stop")
 def stop_navigation():
-    with sessions._lock:
-        active_sessions = list(sessions._sessions.values())
+    with NAVIGATION_COMMAND_LOCK:
+        with sessions._lock:
+            active_sessions = list(sessions._sessions.values())
+
+            for session in active_sessions:
+                session.agent.navigation_cancel_event.set()
+
+        try:
+            result = execute_tool("cancel_navigation", {})
+        except Exception:
+            logger.exception("Navigation stop failed")
+            result = {
+                "success": False,
+                "status": "unknown",
+                "stop_confirmed": False,
+                "can_start": None
+            }
 
         for session in active_sessions:
-            session.agent.navigation_cancel_event.set()
+            session.agent.navigation_stop_result = dict(result)
 
-    with NAVIGATION_COMMAND_LOCK:
-        result = execute_tool("cancel_navigation", {})
+            session.agent.state.update_navigation(
+                "cancel_navigation",
+                result,
+                {}
+            )
 
     confirmed = (
         result.get("success") is True

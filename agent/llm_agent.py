@@ -497,27 +497,33 @@ class LLMAgent:
             "working"
         )
 
-        if action == "navigate_to":
+        if action in {
+            "navigate_to",
+            "get_navigation_status",
+            "cancel_navigation"
+        }:
             with NAVIGATION_COMMAND_LOCK:
                 if self.navigation_cancel_event.is_set():
                     return {
                         "success": False,
                         "status": "cancelled"
                     }
-                result = execute_tool(action, arguments)
-        else:
-            result = execute_tool(action, arguments)
 
-        if action in {
-            "navigate_to",
-            "get_navigation_status",
-            "cancel_navigation"
-        }:
-            self.state.update_navigation(
-                action,
-                result,
-                arguments
-            )
+                result = execute_tool(action, arguments)
+
+                self.state.update_navigation(
+                    action,
+                    result,
+                    arguments
+                )
+        else:
+            if self.navigation_cancel_event.is_set():
+                return {
+                    "success": False,
+                    "status": "cancelled"
+                }
+
+            result = execute_tool(action, arguments)
 
         return result
 
@@ -908,6 +914,30 @@ class LLMAgent:
                         },
                         "result": result
                     })
+
+                    if self.navigation_cancel_event.is_set():
+                        with NAVIGATION_COMMAND_LOCK:
+                            stopped = self.navigation_stop_result
+
+                            if stopped is not None:
+                                self.state.update_navigation(
+                                    "cancel_navigation",
+                                    stopped,
+                                    {}
+                                )
+
+                            self.state.set_status("idle")
+
+                            return AgentResult(
+                                reply=(
+                                    "当前导航任务已取消，已确认停止。"
+                                    if self.state.stop_confirmed is True
+                                    else "当前任务已取消，但尚未确认停止。"
+                                ),
+                                state=self.state.to_dict(),
+                                tool_calls=tool_events,
+                                speech=[]
+                            )
 
                     if not result.get("success"):
 

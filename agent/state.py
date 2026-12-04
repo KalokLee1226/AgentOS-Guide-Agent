@@ -108,10 +108,47 @@ class AgentState:
 
         elif action == "cancel_navigation":
 
-            if result.get("success"):
-                self.navigation_status = nav_status or "unknown"
+            confirmed = (
+                result.get("success") is True
+                and nav_status == "stopped"
+                and result.get("stop_confirmed") is True
+            )
+
+            self.status = "idle"
+
+            if confirmed:
+                self.navigation_status = "stopped"
+                self.navigation_task_id = None
+                self.target_poi = None
+                self.distance_to_goal = None
+                self.stop_confirmed = True
+                self.can_start = result.get("can_start")
+
+                if "current_poi" in result:
+                    self.current_poi = result["current_poi"]
             else:
-                self.navigation_status = nav_status or "unknown"
+                self.navigation_status = "unknown"
+                self.stop_confirmed = False
+                self.can_start = None
+
+    def get_guide_state(self):
+        if self.navigation_status in {
+            "moving", "navigating"
+        }:
+            return "navigating"
+
+        if self.navigation_status in {
+            "unknown", "blocked", "failed"
+        }:
+            return "attention_required"
+
+        if self.status == "working":
+            return "processing"
+
+        if self.current_poi:
+            return "waiting"
+
+        return "idle"
 
     def to_dict(self):
         return {
@@ -119,6 +156,7 @@ class AgentState:
             "target_poi": self.target_poi,
             "visited_pois": list(self.visited_pois),
             "status": self.status,
+            "guide_state": self.get_guide_state(),
             "navigation_status": self.navigation_status,
             "navigation_task_id": self.navigation_task_id,
             "localized": self.localized,
