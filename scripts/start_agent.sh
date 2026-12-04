@@ -34,5 +34,5 @@ echo "Navigation: $NAVIGATION_BASE_URL"
 echo "Motion enabled: $NAVIGATION_MOTION_ENABLED"
 
 exec .venv/bin/python -m uvicorn api_server:app \
-    --host 127.0.0.1 \
+    --host "${AGENTOS_HOST:-127.0.0.1}" \
     --port 8000

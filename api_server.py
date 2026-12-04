@@ -761,3 +761,38 @@ def stop_navigation():
             "停止指令已处理，但尚未确认机器人停止。"
         )
     }
+
+
+# AGENTOS_API_KEY_MIDDLEWARE
+import os
+import secrets
+from fastapi import Request
+from fastapi.responses import JSONResponse
+
+
+@app.middleware("http")
+async def api_key_authentication(request: Request, call_next):
+
+    expected_key = os.getenv("AGENTOS_API_KEY", "")
+
+    if not expected_key:
+        if os.getenv("AGENTOS_REQUIRE_AUTH", "false").lower() == "true":
+            return JSONResponse(
+                status_code=503,
+                content={"detail": "API authentication not configured"}
+            )
+
+        return await call_next(request)
+
+    provided_key = request.headers.get("X-API-Key", "")
+
+    if not secrets.compare_digest(
+        provided_key.encode("utf-8"),
+        expected_key.encode("utf-8")
+    ):
+        return JSONResponse(
+            status_code=401,
+            content={"detail": "Invalid or missing API key"}
+        )
+
+    return await call_next(request)
