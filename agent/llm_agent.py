@@ -13,12 +13,12 @@ except ImportError:
     def load_dotenv():
         return False
 
+load_dotenv()
+
 from agent.toolkit import execute_tool
 from agent.state import AgentState
+from agent.task_manager import TaskManager
 from agent.prompt import SYSTEM_PROMPT, build_state_prompt
-
-
-load_dotenv()
 
 
 # ==========================================
@@ -95,6 +95,17 @@ class LLMAgent:
         self.system_prompt = SYSTEM_PROMPT
 
         self.state = AgentState()
+
+        self.task_manager = TaskManager(
+            poll_interval=1.0,
+            timeout=120.0
+        )
+
+        self.auto_wait_navigation = (
+            os.getenv("AGENT_AUTO_WAIT_NAVIGATION", "false")
+            .lower() == "true"
+        )
+
 
         # 单次请求最多进行 6 轮模型决策
         self.max_turns = 6
@@ -828,6 +839,66 @@ class LLMAgent:
                 tool_events.append(
                     event
                 )
+
+                # Automatically monitor accepted navigation tasks.
+                if (
+                    self.auto_wait_navigation
+                    and action == "navigate_to"
+                    and result.get("success")
+                    and result.get("status") == "navigating"
+                ):
+
+                    task_id = result.get("task_id")
+                    target_poi = arguments["poi_id"]
+
+                    if not task_id:
+                        raise RuntimeError(
+                            "Navigation task ID missing"
+                        )
+
+                    print(
+                        "[Agent] Waiting for navigation:",
+                        target_poi
+                    )
+
+                    result = (
+                        self.task_manager.wait_for_navigation(
+                            task_id=task_id,
+                            target_poi=target_poi,
+                            get_status=lambda: self._execute_action(
+                                "get_navigation_status", {}
+                            )
+                        )
+                    )
+
+                    tool_events.append({
+                        "name": "wait_for_navigation",
+                        "arguments": {
+                            "task_id": task_id,
+                            "target_poi": target_poi
+                        },
+                        "result": result
+                    })
+
+                    if not result.get("success"):
+
+                        self.state.navigation_status = (
+                            result.get("status", "unknown")
+                        )
+
+                        return AgentResult(
+                            reply=(
+                                "本次导航未能确认到达，"
+                                "已暂停后续讲解，请确认机器人状态。"
+                            ),
+                            state={
+                                **self.state.to_dict(),
+                                "status": "idle"
+                            },
+                            tool_calls=tool_events,
+                            speech=speech_events
+                        )
+
 
                 # ==========================
                 # Speech Result
