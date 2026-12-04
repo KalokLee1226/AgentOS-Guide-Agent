@@ -11,7 +11,11 @@ from fastapi import FastAPI, HTTPException, Response
 from pydantic import BaseModel, Field
 from PIL import Image, ImageOps, UnidentifiedImageError
 
-from agent.llm_agent import LLMAgent
+from agent.llm_agent import (
+    LLMAgent,
+    NAVIGATION_COMMAND_LOCK
+)
+from agent.toolkit import execute_tool
 
 
 # ==========================================
@@ -269,6 +273,8 @@ def run_agent(
 
         # 防止同一个会话并发修改历史
         with session.lock:
+
+            session.agent.navigation_cancel_event.clear()
 
             result = (
                 session.agent.handle_detailed(
@@ -724,4 +730,34 @@ def chat(
     return {
         "reply": response.reply,
         "state": response.state
+    }
+
+# Independent navigation cancellation API
+
+@app.post("/v1/navigation/stop")
+def stop_navigation():
+    with sessions._lock:
+        active_sessions = list(sessions._sessions.values())
+
+        for session in active_sessions:
+            session.agent.navigation_cancel_event.set()
+
+    with NAVIGATION_COMMAND_LOCK:
+        result = execute_tool("cancel_navigation", {})
+
+    confirmed = (
+        result.get("success") is True
+        and result.get("status") == "stopped"
+        and result.get("stop_confirmed") is True
+    )
+
+    return {
+        "success": confirmed,
+        "status": "stopped" if confirmed else "unknown",
+        "result": result,
+        "reply": (
+            "机器人已确认停止导航。"
+            if confirmed else
+            "停止指令已处理，但尚未确认机器人停止。"
+        )
     }

@@ -4,6 +4,7 @@ import re
 
 from dataclasses import dataclass, field
 from typing import Any
+from threading import Event, RLock
 
 from openai import OpenAI
 
@@ -44,6 +45,9 @@ class AgentResult:
 # ==========================================
 # LLM Agent
 # ==========================================
+
+NAVIGATION_COMMAND_LOCK = RLock()
+
 
 class LLMAgent:
 
@@ -95,6 +99,8 @@ class LLMAgent:
         self.system_prompt = SYSTEM_PROMPT
 
         self.state = AgentState()
+        self.navigation_cancel_event = Event()
+        self.navigation_stop_result = None
 
         self.task_manager = TaskManager(
             poll_interval=1.0,
@@ -491,10 +497,16 @@ class LLMAgent:
             "working"
         )
 
-        result = execute_tool(
-            action,
-            arguments
-        )
+        if action == "navigate_to":
+            with NAVIGATION_COMMAND_LOCK:
+                if self.navigation_cancel_event.is_set():
+                    return {
+                        "success": False,
+                        "status": "cancelled"
+                    }
+                result = execute_tool(action, arguments)
+        else:
+            result = execute_tool(action, arguments)
 
         if action in {
             "navigate_to",
@@ -629,7 +641,23 @@ class LLMAgent:
                     f"{turn + 1}/{self.max_turns}"
                 )
 
+                if self.navigation_cancel_event.is_set():
+                    return AgentResult(
+                        reply="当前任务已取消。",
+                        state=self.state.to_dict(),
+                        tool_calls=tool_events,
+                        speech=speech_events
+                    )
+
                 raw_output = self._query_model()
+
+                if self.navigation_cancel_event.is_set():
+                    return AgentResult(
+                        reply="当前任务已取消。",
+                        state=self.state.to_dict(),
+                        tool_calls=tool_events,
+                        speech=speech_events
+                    )
 
                 print(
                     "[Model Output]",
@@ -865,6 +893,7 @@ class LLMAgent:
                         self.task_manager.wait_for_navigation(
                             task_id=task_id,
                             target_poi=target_poi,
+                            cancel_event=self.navigation_cancel_event,
                             get_status=lambda: self._execute_action(
                                 "get_navigation_status", {}
                             )
