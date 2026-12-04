@@ -257,10 +257,15 @@ def build_agent_response(
 # Agent 执行
 # ==========================================
 
+NAVIGATION_SWITCH_LOCK = Lock()
+NAVIGATION_REQUEST_EPOCH = 0
+
+
 def run_agent(
     message: str,
     session_id: str | None,
-    image_url: str | None = None
+    image_url: str | None = None,
+    switch_epoch: int | None = None
 ) -> AgentResponse:
 
     resolved_id, session = (
@@ -269,12 +274,45 @@ def run_agent(
         )
     )
 
+    with NAVIGATION_COMMAND_LOCK:
+        request_epoch = NAVIGATION_REQUEST_EPOCH
+
+        if NAVIGATION_SWITCH_LOCK.locked() and switch_epoch is None:
+            return AgentResponse(
+                session_id=resolved_id,
+                reply="正在切换导览任务，请稍后重新发出指令。",
+                speech=[],
+                tool_calls=[],
+                state=session.agent.state.to_dict()
+            )
+
     try:
 
         # 防止同一个会话并发修改历史
         with session.lock:
 
             with NAVIGATION_COMMAND_LOCK:
+
+                expected_epoch = (
+                    switch_epoch if switch_epoch is not None
+                    else request_epoch
+                )
+
+                if (
+                    expected_epoch != NAVIGATION_REQUEST_EPOCH
+                    or (
+                        NAVIGATION_SWITCH_LOCK.locked()
+                        and switch_epoch is None
+                    )
+                ):
+                    return AgentResponse(
+                        session_id=resolved_id,
+                        reply="该请求已被新的停止或切换指令取消。",
+                        speech=[],
+                        tool_calls=[],
+                        state=session.agent.state.to_dict()
+                    )
+
                 session.agent.navigation_stop_result = None
                 session.agent.navigation_cancel_event.clear()
 
@@ -608,7 +646,7 @@ def voice_transcript(
     import re
 
     normalized = re.sub(
-        r"[\\s，。！？、,.!?]+",
+        r"[\s，。！？、,.!?]+",
         "",
         request.transcript
     ).lower()
@@ -660,6 +698,92 @@ def voice_transcript(
             }],
             state=state
         )
+
+    # Explicit high-priority navigation switching.
+    switch_match = re.fullmatch(
+        r"(?:请)?(?:改去|换去|改为去|改成去|换成去|直接改去)"
+        r"(?:第)?([一二12])号展品"
+        r"(到达后介绍一下|并介绍一下|然后介绍一下)?",
+        normalized
+    )
+
+    if switch_match:
+
+        resolved_id, session = sessions.get_or_create(
+            request.session_id
+        )
+
+        # Enable this experimental route only for simulation.
+        if (
+            os.getenv("ROBOT_BACKEND") != "navigation"
+            or os.getenv("NAVIGATION_BASE_URL", "").rstrip("/")
+                != "http://127.0.0.1:19090"
+        ):
+            return AgentResponse(
+                session_id=resolved_id,
+                reply="自动目标切换尚未通过真机验收。",
+                speech=[],
+                tool_calls=[],
+                state=session.agent.state.to_dict()
+            )
+
+        if not NAVIGATION_SWITCH_LOCK.acquire(blocking=False):
+            return AgentResponse(
+                session_id=resolved_id,
+                reply="已有目标切换任务正在处理。",
+                speech=[],
+                tool_calls=[],
+                state=session.agent.state.to_dict()
+            )
+
+        try:
+            with NAVIGATION_COMMAND_LOCK:
+
+                stopped = stop_navigation()
+                epoch = NAVIGATION_REQUEST_EPOCH
+
+                if (
+                    not stopped["success"]
+                    or stopped["result"].get("can_start") is not True
+                ):
+                    return AgentResponse(
+                        session_id=resolved_id,
+                        reply="尚未确认机器人可以重新出发，已禁止目标切换。",
+                        speech=[],
+                        tool_calls=[{
+                            "name": "cancel_navigation",
+                            "arguments": {},
+                            "result": stopped["result"]
+                        }],
+                        state=session.agent.state.to_dict()
+                    )
+
+            number = switch_match.group(1)
+            target = "一" if number in {"一", "1"} else "二"
+
+            message = f"带我去{target}号展品"
+
+            if switch_match.group(2):
+                message += "，到达后介绍一下。"
+            else:
+                message += "，到达后询问我是否需要介绍。"
+
+            response = run_agent(
+                message=message,
+                session_id=resolved_id,
+                switch_epoch=epoch
+            )
+
+            response.tool_calls.insert(0, {
+                "name": "cancel_navigation",
+                "arguments": {},
+                "result": stopped["result"]
+            })
+
+            return response
+
+        finally:
+            NAVIGATION_SWITCH_LOCK.release()
 
     return run_agent(
         message=request.transcript,
@@ -795,7 +919,10 @@ def chat(
 
 @app.post("/v1/navigation/stop")
 def stop_navigation():
+    global NAVIGATION_REQUEST_EPOCH
+
     with NAVIGATION_COMMAND_LOCK:
+        NAVIGATION_REQUEST_EPOCH += 1
         with sessions._lock:
             active_sessions = list(sessions._sessions.values())
 
