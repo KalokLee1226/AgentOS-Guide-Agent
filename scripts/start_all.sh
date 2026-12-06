@@ -22,17 +22,29 @@ echo "Checking model readiness..."
 
 READY=false
 
-for i in $(seq 1 180); do
+START_TIME=$SECONDS
+MODEL_START_TIMEOUT="${MODEL_START_TIMEOUT:-900}"
+
+while (( SECONDS - START_TIME < MODEL_START_TIMEOUT )); do
     if curl --noproxy '*' -fsS --max-time 3 \
-        http://127.0.0.1:8002/v1/models >/dev/null; then
+        http://127.0.0.1:8002/v1/models >/dev/null 2>&1; then
         READY=true
         break
     fi
-    sleep 2
+    if ! docker inspect -f '{{.State.Running}}' \
+        agentos-omni-thinker 2>/dev/null | grep -qx true; then
+
+        echo "[FAIL] Model container exited"
+        docker logs --tail 30 agentos-omni-thinker
+        exit 1
+    fi
+
+    sleep 3
 done
 
 if [ "$READY" != "true" ]; then
     echo "[FAIL] Model startup timeout"
+    docker logs --tail 30 agentos-omni-thinker
     exit 1
 fi
 

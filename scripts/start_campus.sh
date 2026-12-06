@@ -3,7 +3,7 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-export AGENTOS_HOST=192.168.20.173
+export AGENTOS_HOST="${AGENTOS_HOST:-192.168.20.173}"
 export AGENTOS_REQUIRE_AUTH=true
 export AGENTOS_API_KEY="$(cat .agentos_api_key)"
 
