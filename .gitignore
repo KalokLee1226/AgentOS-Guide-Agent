@@ -6,3 +6,7 @@ __pycache__/
 .env.local
 .env.cloud
 .gitignore.save
+.agentos_api_key
+
+# Runtime logs
+logs/

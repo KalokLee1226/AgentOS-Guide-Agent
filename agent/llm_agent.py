@@ -4,6 +4,7 @@ import re
 
 from dataclasses import dataclass, field
 from typing import Any
+from threading import Event, RLock
 
 from openai import OpenAI
 
@@ -13,12 +14,12 @@ except ImportError:
     def load_dotenv():
         return False
 
+load_dotenv()
+
 from agent.toolkit import execute_tool
 from agent.state import AgentState
+from agent.task_manager import TaskManager
 from agent.prompt import SYSTEM_PROMPT, build_state_prompt
-
-
-load_dotenv()
 
 
 # ==========================================
@@ -45,10 +46,15 @@ class AgentResult:
 # LLM Agent
 # ==========================================
 
+NAVIGATION_COMMAND_LOCK = RLock()
+
+
 class LLMAgent:
 
     ALLOWED_ACTIONS = {
         "navigate_to",
+        "get_navigation_status",
+        "cancel_navigation",
         "query_knowledge",
         "speak",
         "final"
@@ -93,6 +99,19 @@ class LLMAgent:
         self.system_prompt = SYSTEM_PROMPT
 
         self.state = AgentState()
+        self.navigation_cancel_event = Event()
+        self.navigation_stop_result = None
+
+        self.task_manager = TaskManager(
+            poll_interval=1.0,
+            timeout=120.0
+        )
+
+        self.auto_wait_navigation = (
+            os.getenv("AGENT_AUTO_WAIT_NAVIGATION", "false")
+            .lower() == "true"
+        )
+
 
         # 单次请求最多进行 6 轮模型决策
         self.max_turns = 6
@@ -288,6 +307,20 @@ class LLMAgent:
                 "Tool arguments must be an object."
             )
 
+        if action in {
+            "get_navigation_status",
+            "cancel_navigation"
+        }:
+            if arguments:
+                raise ValueError(
+                    "This action does not accept arguments."
+                )
+
+            return {
+                "action": action,
+                "arguments": {}
+            }
+
         required_key = self.TOOL_ARGUMENTS[
             action
         ]
@@ -409,7 +442,10 @@ class LLMAgent:
         state_prompt = build_state_prompt(
             self.state.current_poi,
             self.state.visited_pois,
-            self.state.status
+            self.state.status,
+            target_poi=self.state.target_poi,
+            navigation_status=self.state.navigation_status,
+            navigation_task_id=self.state.navigation_task_id
         )
 
         return [
@@ -461,27 +497,33 @@ class LLMAgent:
             "working"
         )
 
-        result = execute_tool(
-            action,
-            arguments
-        )
+        if action in {
+            "navigate_to",
+            "get_navigation_status",
+            "cancel_navigation"
+        }:
+            with NAVIGATION_COMMAND_LOCK:
+                if self.navigation_cancel_event.is_set():
+                    return {
+                        "success": False,
+                        "status": "cancelled"
+                    }
 
-        # 导航成功才更新位置
-        if (
-            action == "navigate_to"
-            and isinstance(result, dict)
-            and result.get("success")
-        ):
+                result = execute_tool(action, arguments)
 
-            poi_id = result.get(
-                "poi_id"
-            )
-
-            if poi_id:
-
-                self.state.set_current_poi(
-                    poi_id
+                self.state.update_navigation(
+                    action,
+                    result,
+                    arguments
                 )
+        else:
+            if self.navigation_cancel_event.is_set():
+                return {
+                    "success": False,
+                    "status": "cancelled"
+                }
+
+            result = execute_tool(action, arguments)
 
         return result
 
@@ -605,7 +647,23 @@ class LLMAgent:
                     f"{turn + 1}/{self.max_turns}"
                 )
 
+                if self.navigation_cancel_event.is_set():
+                    return AgentResult(
+                        reply="当前任务已取消。",
+                        state=self.state.to_dict(),
+                        tool_calls=tool_events,
+                        speech=speech_events
+                    )
+
                 raw_output = self._query_model()
+
+                if self.navigation_cancel_event.is_set():
+                    return AgentResult(
+                        reply="当前任务已取消。",
+                        state=self.state.to_dict(),
+                        tool_calls=tool_events,
+                        speech=speech_events
+                    )
 
                 print(
                     "[Model Output]",
@@ -815,6 +873,155 @@ class LLMAgent:
                 tool_events.append(
                     event
                 )
+
+                # NAVIGATION_FAILURE_GUARD_V1
+                if action == "navigate_to":
+
+                    if not result.get("success"):
+
+                        error_code = result.get("error_code")
+
+                        replies = {
+                            "INVALID_POI":
+                                "目标展品不存在，无法前往。",
+                            "NOT_LOCALIZED":
+                                "机器人定位尚未完成，暂时无法导航。",
+                            "NOT_READY":
+                                "机器人当前不具备出发条件。",
+                            "START_UNCONFIRMED":
+                                "上次导航或停止结果尚未确认，禁止启动新任务。",
+                            "COMMUNICATION_ERROR":
+                                "导航服务通信异常，无法确认导航状态。",
+                            "MOTION_DISABLED":
+                                "机器人运动尚未授权。",
+                            "INVALID_START_RESPONSE":
+                                "导航启动结果不明确，请确认机器人状态。"
+                        }
+
+                        self.state.set_status("idle")
+
+                        return AgentResult(
+                            reply=replies.get(
+                                error_code,
+                                "导航请求未成功，已暂停后续任务。"
+                            ),
+                            state=self.state.to_dict(),
+                            tool_calls=tool_events,
+                            speech=[]
+                        )
+
+                    if result.get("status") not in {
+                        "navigating", "arrived"
+                    }:
+                        self.state.navigation_status = "unknown"
+                        self.state.set_status("idle")
+
+                        return AgentResult(
+                            reply="导航状态尚未确认，已暂停后续任务。",
+                            state=self.state.to_dict(),
+                            tool_calls=tool_events,
+                            speech=[]
+                        )
+
+                    if result.get("status") == "arrived" and (
+                        result.get("stop_confirmed") is not True
+                        or result.get("current_poi")
+                            != arguments.get("poi_id")
+                    ):
+                        self.state.navigation_status = "unknown"
+                        self.state.set_status("idle")
+
+                        return AgentResult(
+                            reply="尚未确认到达目标展品，已暂停讲解。",
+                            state=self.state.to_dict(),
+                            tool_calls=tool_events,
+                            speech=[]
+                        )
+
+                # Automatically monitor accepted navigation tasks.
+                if (
+                    self.auto_wait_navigation
+                    and action == "navigate_to"
+                    and result.get("success")
+                    and result.get("status") == "navigating"
+                ):
+
+                    task_id = result.get("task_id")
+                    target_poi = arguments["poi_id"]
+
+                    if not task_id:
+                        raise RuntimeError(
+                            "Navigation task ID missing"
+                        )
+
+                    print(
+                        "[Agent] Waiting for navigation:",
+                        target_poi
+                    )
+
+                    result = (
+                        self.task_manager.wait_for_navigation(
+                            task_id=task_id,
+                            target_poi=target_poi,
+                            cancel_event=self.navigation_cancel_event,
+                            get_status=lambda: self._execute_action(
+                                "get_navigation_status", {}
+                            )
+                        )
+                    )
+
+                    tool_events.append({
+                        "name": "wait_for_navigation",
+                        "arguments": {
+                            "task_id": task_id,
+                            "target_poi": target_poi
+                        },
+                        "result": result
+                    })
+
+                    if self.navigation_cancel_event.is_set():
+                        with NAVIGATION_COMMAND_LOCK:
+                            stopped = self.navigation_stop_result
+
+                            if stopped is not None:
+                                self.state.update_navigation(
+                                    "cancel_navigation",
+                                    stopped,
+                                    {}
+                                )
+
+                            self.state.set_status("idle")
+
+                            return AgentResult(
+                                reply=(
+                                    "当前导航任务已取消，已确认停止。"
+                                    if self.state.stop_confirmed is True
+                                    else "当前任务已取消，但尚未确认停止。"
+                                ),
+                                state=self.state.to_dict(),
+                                tool_calls=tool_events,
+                                speech=[]
+                            )
+
+                    if not result.get("success"):
+
+                        self.state.navigation_status = (
+                            result.get("status", "unknown")
+                        )
+
+                        return AgentResult(
+                            reply=(
+                                "本次导航未能确认到达，"
+                                "已暂停后续讲解，请确认机器人状态。"
+                            ),
+                            state={
+                                **self.state.to_dict(),
+                                "status": "idle"
+                            },
+                            tool_calls=tool_events,
+                            speech=speech_events
+                        )
+
 
                 # ==========================
                 # Speech Result
