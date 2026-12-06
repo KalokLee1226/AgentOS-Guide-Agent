@@ -15,6 +15,7 @@ class NavigationRobot(RobotAdapter):
         "idle",
         "navigating",
         "arrived",
+        "blocked",
         "failed",
     }
 

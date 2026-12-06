@@ -145,7 +145,8 @@ class AgentState:
             return "navigating"
 
         if self.navigation_status in {
-            "unknown", "blocked", "failed"
+            "unknown", "blocked", "failed",
+            "waiting_localization"
         }:
             return "attention_required"
 

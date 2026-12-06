@@ -874,6 +874,70 @@ class LLMAgent:
                     event
                 )
 
+                # NAVIGATION_FAILURE_GUARD_V1
+                if action == "navigate_to":
+
+                    if not result.get("success"):
+
+                        error_code = result.get("error_code")
+
+                        replies = {
+                            "INVALID_POI":
+                                "目标展品不存在，无法前往。",
+                            "NOT_LOCALIZED":
+                                "机器人定位尚未完成，暂时无法导航。",
+                            "NOT_READY":
+                                "机器人当前不具备出发条件。",
+                            "START_UNCONFIRMED":
+                                "上次导航或停止结果尚未确认，禁止启动新任务。",
+                            "COMMUNICATION_ERROR":
+                                "导航服务通信异常，无法确认导航状态。",
+                            "MOTION_DISABLED":
+                                "机器人运动尚未授权。",
+                            "INVALID_START_RESPONSE":
+                                "导航启动结果不明确，请确认机器人状态。"
+                        }
+
+                        self.state.set_status("idle")
+
+                        return AgentResult(
+                            reply=replies.get(
+                                error_code,
+                                "导航请求未成功，已暂停后续任务。"
+                            ),
+                            state=self.state.to_dict(),
+                            tool_calls=tool_events,
+                            speech=[]
+                        )
+
+                    if result.get("status") not in {
+                        "navigating", "arrived"
+                    }:
+                        self.state.navigation_status = "unknown"
+                        self.state.set_status("idle")
+
+                        return AgentResult(
+                            reply="导航状态尚未确认，已暂停后续任务。",
+                            state=self.state.to_dict(),
+                            tool_calls=tool_events,
+                            speech=[]
+                        )
+
+                    if result.get("status") == "arrived" and (
+                        result.get("stop_confirmed") is not True
+                        or result.get("current_poi")
+                            != arguments.get("poi_id")
+                    ):
+                        self.state.navigation_status = "unknown"
+                        self.state.set_status("idle")
+
+                        return AgentResult(
+                            reply="尚未确认到达目标展品，已暂停讲解。",
+                            state=self.state.to_dict(),
+                            tool_calls=tool_events,
+                            speech=[]
+                        )
+
                 # Automatically monitor accepted navigation tasks.
                 if (
                     self.auto_wait_navigation
