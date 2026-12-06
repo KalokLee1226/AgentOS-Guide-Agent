@@ -22,7 +22,7 @@ from agent.toolkit import execute_tool
 # 基础配置
 # ==========================================
 
-API_VERSION = "0.3.0"
+API_VERSION = "1.0.0-rc.1"
 
 logger = logging.getLogger(__name__)
 
