@@ -169,6 +169,7 @@ class AgentSession:
     def __init__(self):
 
         self.agent = LLMAgent()
+        self.guide_event_ids = set()
 
         self.lock = Lock()
 
@@ -265,7 +266,8 @@ def run_agent(
     message: str,
     session_id: str | None,
     image_url: str | None = None,
-    switch_epoch: int | None = None
+    switch_epoch: int | None = None,
+    guide_voice: bool = False
 ) -> AgentResponse:
 
     resolved_id, session = (
@@ -316,12 +318,106 @@ def run_agent(
                 session.agent.navigation_stop_result = None
                 session.agent.navigation_cancel_event.clear()
 
+                guide_state = session.agent.state
+
+                if guide_voice:
+                    import re
+
+                    normalized = re.sub(
+                        r"[\\s，。！？、,.!?]+",
+                        "",
+                        message
+                    )
+
+                    if (
+                        guide_state.guide_phase == "arrived"
+                        and normalized in {
+                            "好的", "好", "可以", "介绍一下",
+                            "请介绍一下", "需要", "是的"
+                        }
+                        and guide_state.current_poi
+                        and guide_state.navigation_status == "arrived"
+                        and guide_state.stop_confirmed is True
+                    ):
+                        poi = guide_state.current_poi
+
+                        knowledge = execute_tool(
+                            "query_knowledge",
+                            {"poi_id": poi}
+                        )
+
+                        if knowledge.get("success") is True:
+                            reply = (
+                                knowledge.get("name", "")
+                                + "。"
+                                + knowledge.get("description", "")
+                            )
+
+                            guide_state.guide_phase = "explaining"
+                            guide_state.pending_speech_id = str(uuid4())
+
+                            return AgentResponse(
+                                session_id=resolved_id,
+                                reply=reply,
+                                speech=[],
+                                tool_calls=[{
+                                    "name": "query_knowledge",
+                                    "arguments": {"poi_id": poi},
+                                    "result": knowledge
+                                }],
+                                state=guide_state.to_dict()
+                            )
+
+                    guide_state.guide_phase = None
+                    guide_state.pending_speech_id = None
+
             result = (
                 session.agent.handle_detailed(
                     message,
                     image_url=image_url
                 )
             )
+
+            if guide_voice:
+                with NAVIGATION_COMMAND_LOCK:
+                    guide_state = session.agent.state
+
+                    if (
+                        not session.agent.navigation_cancel_event.is_set()
+                        and guide_state.navigation_status == "arrived"
+                        and guide_state.stop_confirmed is True
+                        and guide_state.current_poi
+                    ):
+                        arrived = any(
+                            t["name"] in {
+                                "navigate_to", "wait_for_navigation"
+                            }
+                            and t["result"].get("success") is True
+                            and t["result"].get("status") == "arrived"
+                            for t in result.tool_calls
+                        )
+
+                        explained = any(
+                            t["name"] == "query_knowledge"
+                            and t["result"].get("success") is True
+                            and t["arguments"].get("poi_id")
+                                == guide_state.current_poi
+                            for t in result.tool_calls
+                        )
+
+                        if explained:
+                            guide_state.guide_phase = "explaining"
+                            guide_state.pending_speech_id = str(uuid4())
+
+                        elif arrived:
+                            guide_state.guide_phase = "arrived"
+                            guide_state.pending_speech_id = str(uuid4())
+                            result.reply = (
+                                "已经到达目标展品，"
+                                "请问需要我为您介绍吗？"
+                            )
+
+                    result.state = guide_state.to_dict()
 
     except ValueError as exc:
 
@@ -771,7 +867,8 @@ def voice_transcript(
             response = run_agent(
                 message=message,
                 session_id=resolved_id,
-                switch_epoch=epoch
+                switch_epoch=epoch,
+                guide_voice=True
             )
 
             response.tool_calls.insert(0, {
@@ -787,7 +884,8 @@ def voice_transcript(
 
     return run_agent(
         message=request.transcript,
-        session_id=request.session_id
+        session_id=request.session_id,
+        guide_voice=True
     )
 
 
@@ -1000,3 +1098,117 @@ async def api_key_authentication(request: Request, call_next):
         )
 
     return await call_next(request)
+
+
+# GUIDE_EVENT_API_V1
+
+class GuideEventRequest(BaseModel):
+    session_id: str = Field(
+        min_length=1,
+        max_length=128
+    )
+
+    event_id: str = Field(
+        min_length=1,
+        max_length=128
+    )
+
+    event_type: Literal[
+        "visitor_detected",
+        "speech_finished"
+    ]
+
+    speech_id: str | None = Field(
+        default=None,
+        max_length=128
+    )
+
+
+@app.post("/v1/guide/events")
+def guide_event(request: GuideEventRequest):
+
+    resolved_id, session = sessions.get_or_create(
+        request.session_id
+    )
+
+    if not session.lock.acquire(blocking=False):
+        raise HTTPException(
+            status_code=409,
+            detail="Guide session is busy"
+        )
+
+    try:
+        with NAVIGATION_COMMAND_LOCK:
+
+            state = session.agent.state
+
+            def respond(accepted, reply="", reason=None):
+                return {
+                    "session_id": resolved_id,
+                    "accepted": accepted,
+                    "reason": reason,
+                    "reply": reply,
+                    "speech": [],
+                    "tool_calls": [],
+                    "state": state.to_dict()
+                }
+
+            if request.event_id in session.guide_event_ids:
+                return respond(False, reason="duplicate_event")
+
+            if request.event_type == "visitor_detected":
+
+                if (
+                    NAVIGATION_SWITCH_LOCK.locked()
+                    or state.get_guide_state() != "idle"
+                ):
+                    return respond(
+                        False,
+                        reason="guide_not_idle"
+                    )
+
+                state.guide_phase = "greeting"
+                state.pending_speech_id = str(uuid4())
+
+                reply = (
+                    "您好，欢迎参观！"
+                    "请问您想了解哪个展品？"
+                )
+
+            elif request.event_type == "speech_finished":
+
+                if (
+                    not request.speech_id
+                    or request.speech_id
+                        != state.pending_speech_id
+                ):
+                    return respond(
+                        False,
+                        reason="speech_id_mismatch"
+                    )
+
+                if state.guide_phase in {
+                    "greeting", "explaining"
+                }:
+                    state.guide_phase = "waiting"
+
+                state.pending_speech_id = None
+                reply = ""
+
+            else:
+                return respond(
+                    False,
+                    reason="unsupported_event"
+                )
+
+            if len(session.guide_event_ids) >= 1024:
+                session.guide_event_ids.clear()
+
+            session.guide_event_ids.add(
+                request.event_id
+            )
+
+            return respond(True, reply)
+
+    finally:
+        session.lock.release()

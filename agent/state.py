@@ -16,6 +16,9 @@ class AgentState:
         self.distance_to_goal = None
         self.stop_confirmed = None
 
+        self.guide_phase = None
+        self.pending_speech_id = None
+
     def set_current_poi(self, poi_id: str):
         self.current_poi = poi_id
 
@@ -30,6 +33,10 @@ class AgentState:
 
         if not isinstance(result, dict):
             return
+
+        if action in {"navigate_to", "cancel_navigation"}:
+            self.guide_phase = None
+            self.pending_speech_id = None
 
         for field in (
             "localized",
@@ -145,6 +152,9 @@ class AgentState:
         if self.status == "working":
             return "processing"
 
+        if self.guide_phase:
+            return self.guide_phase
+
         if self.current_poi:
             return "waiting"
 
@@ -157,6 +167,7 @@ class AgentState:
             "visited_pois": list(self.visited_pois),
             "status": self.status,
             "guide_state": self.get_guide_state(),
+            "pending_speech_id": self.pending_speech_id,
             "navigation_status": self.navigation_status,
             "navigation_task_id": self.navigation_task_id,
             "localized": self.localized,
