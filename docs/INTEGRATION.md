@@ -1,7 +1,7 @@
 # AgentOS 模块统一接入指南
 
 版本：V1.0
-服务版本：0.3.0
+服务版本：1.0.0-rc.1
 
 ## 1. 系统简介
 
@@ -14,14 +14,14 @@ AgentOS 部署于 DGX Spark，使用本地 Qwen3-Omni
 
 ## 2. 服务配置
 
-- 校园网入口：http://10.108.17.192:8073
-- Spark 内部入口：http://192.168.20.173:8000
+- 校园网入口：http://agentos-host.example:8073
+- Spark 内部入口：http://spark-host.example:8000
 - 数据格式：JSON
 - 字符编码：UTF-8
 - 鉴权方式：X-API-Key
 - 建议请求超时：180 秒
 
-API Key 由负责人单独提供。
+上述地址仅为示例，实际服务地址及 API Key 由负责人私下提供。
 接入设备需要提前加入 IP 白名单。
 当前 HTTP 接口仅用于受控联调环境。
 
@@ -38,7 +38,7 @@ API Key 由负责人单独提供。
     from client import AgentOSClient
 
     agent = AgentOSClient(
-        base_url="http://10.108.17.192:8073",
+        base_url="http://agentos-host.example:8073",
         session_id="visitor-001"
     )
 
