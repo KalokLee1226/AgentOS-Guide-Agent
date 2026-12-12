@@ -23,7 +23,7 @@ class NavigationRobot(RobotAdapter):
 
         self.base_url = os.getenv(
             "NAVIGATION_BASE_URL",
-            "http://192.168.31.47:8090"
+            "http://127.0.0.1:18091"
         ).rstrip("/")
 
         self.timeout = float(

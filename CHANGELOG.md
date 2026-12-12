@@ -1,8 +1,8 @@
 # Changelog
 
-## v1.0.0-rc.1 — 2026-12-06
+## v1.0.0-rc.1 — 2026-12-12
 
-Integration release candidate; validated in the DGX Spark simulation environment.
+Integration release candidate with DGX Spark simulation testing and initial real-robot integration validation.
 
 ### Added
 - Navigation adapter, task monitoring, explicit stop and simulation-only priority target switching.
@@ -11,12 +11,21 @@ Integration release candidate; validated in the DGX Spark simulation environment
 - Authenticated HTTP API, Python client, integration example and module integration guide.
 - Unified startup, service checks and simulation shutdown scripts.
 
+### Updated
+- Configurable AgentOS HTTP port with 8073 as the default.
+- Unified deployment endpoint configuration and authenticated health checks.
+- Voice-mode suppression of selected unconfirmed-arrival announcements.
+- Updated documentation for real-robot integration.
+
 ### Verified
+- Initial real-robot voice, navigation and exhibit narration workflow.
+- SSH-based communication between external robot modules and DGX Spark.
 - Mock navigation, interruption, fault recovery, session isolation, basic vision and short-duration text concurrency.
 - Client workflow and session reset, campus endpoint connectivity and API authentication.
 
 ### Known limitations
-- Real robot motion, live ASR/TTS, camera integration and long-duration operation remain unverified.
+- Initial real robot motion and live voice integration have been verified; camera integration and long-duration operation remain pending.
+- Navigation state confirmation and narration may be delayed during consecutive real-robot guide tasks.
 - Real motion is disabled by default; mock results do not establish physical safety.
 - HTTP is not encrypted; deployment access controls are site-specific.
 - Session state is in memory; existing model container is required for startup.

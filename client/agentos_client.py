@@ -21,7 +21,7 @@ class AgentOSClient:
             base_url
             or os.getenv(
                 "AGENTOS_BASE_URL",
-                "http://10.108.17.192:8073"
+                "http://127.0.0.1:8073"
             )
         ).rstrip("/")
 

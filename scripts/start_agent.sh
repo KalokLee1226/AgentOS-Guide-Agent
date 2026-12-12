@@ -18,8 +18,8 @@ case "$MODE" in
         export SPEECH_SERVICE_URL=""
         ;;
     real)
-        export NAVIGATION_BASE_URL="${NAVIGATION_BASE_URL:-http://127.0.0.1:18090}"
-        export NAVIGATION_MOTION_ENABLED=false
+        export NAVIGATION_BASE_URL="${NAVIGATION_BASE_URL:-http://127.0.0.1:18091}"
+        export NAVIGATION_MOTION_ENABLED="${NAVIGATION_MOTION_ENABLED:-false}"
         ;;
     *)
         echo "Usage: $0 [mock|real]"
@@ -35,4 +35,4 @@ echo "Motion enabled: $NAVIGATION_MOTION_ENABLED"
 
 exec .venv/bin/python -m uvicorn api_server:app \
     --host "${AGENTOS_HOST:-127.0.0.1}" \
-    --port 8000
+    --port "${AGENTOS_PORT:-8073}"

@@ -15,7 +15,7 @@ AgentOS 部署于 DGX Spark，使用本地 Qwen3-Omni
 ## 2. 服务配置
 
 - 校园网入口：http://agentos-host.example:8073
-- Spark 内部入口：http://spark-host.example:8000
+- Spark 内部入口：http://spark-host.example:8073
 - 数据格式：JSON
 - 字符编码：UTF-8
 - 鉴权方式：X-API-Key
@@ -199,7 +199,7 @@ TTS 模块负责实际播报 reply。
 
 默认真实导航地址：
 
-    http://127.0.0.1:18090
+    http://127.0.0.1:18091
 
 可通过 NAVIGATION_BASE_URL 配置。
 

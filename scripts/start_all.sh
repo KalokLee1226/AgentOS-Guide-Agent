@@ -71,7 +71,7 @@ if [ "$MODE" = "mock" ]; then
     echo "[OK] Mock navigation ready"
 else
     curl --noproxy '*' -fsS --max-time 5 \
-        "${NAVIGATION_BASE_URL:-http://127.0.0.1:18090}/api/nav/status" \
+        "${NAVIGATION_BASE_URL:-http://127.0.0.1:18091}/api/nav/status" \
         >/dev/null
 
     echo "[OK] Navigation endpoint reachable"
@@ -80,8 +80,8 @@ fi
 
 echo "[3/3] Starting AgentOS..."
 
-if ss -lntH 'sport = :8000' | grep -q .; then
-    echo "[INFO] Port 8000 already occupied"
+if ss -lntH "sport = :${AGENTOS_PORT:-8073}" | grep -q .; then
+    echo "[INFO] Port ${AGENTOS_PORT:-8073} already occupied"
     echo "Please stop the existing AgentOS before restarting."
     exit 1
 fi

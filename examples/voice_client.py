@@ -4,7 +4,7 @@ import json
 from urllib import request
 
 
-AGENT_URL = "http://127.0.0.1:8000/v1/voice/transcripts"
+AGENT_URL = "http://127.0.0.1:8073/v1/voice/transcripts"
 
 
 def send_transcript(transcript: str, session_id: str | None = None) -> dict:

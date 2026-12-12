@@ -13,7 +13,7 @@ class ApiTests(unittest.TestCase):
         response = self.client.get("/")
 
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json()["version"], "0.2.0")
+        self.assertEqual(response.json()["version"], "1.0.0-rc.1")
 
     def test_voice_request_is_validated(self):
         response = self.client.post(

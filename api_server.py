@@ -448,6 +448,29 @@ def run_agent(
             detail="Agent execution failed."
         ) from exc
 
+    # Suppress unconfirmed-arrival announcements in voice mode.
+    if guide_voice:
+        silent_replies = {
+            "本次导航未能确认到达，已暂停后续讲解，请确认机器人状态。",
+            "导航状态尚未确认，已暂停后续任务。",
+            "尚未确认到达目标展品，已暂停讲解。",
+        }
+
+        nav_status = result.state.get(
+            "navigation_status", "unknown"
+        )
+
+        if (
+            result.reply in silent_replies
+            and nav_status not in {"blocked", "failed", "cancelled"}
+        ):
+            logger.info(
+                "Navigation announcement suppressed: %s",
+                result.reply
+            )
+            result.reply = ""
+            result.speech = []
+
     return build_agent_response(
         resolved_id,
         result

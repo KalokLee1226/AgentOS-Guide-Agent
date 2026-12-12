@@ -4,7 +4,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 MODE="${1:-mock}"
-HOST="${AGENTOS_HOST:-192.168.20.173}"
+HOST="${AGENTOS_HOST:-127.0.0.1}"
+PORT="${AGENTOS_PORT:-8073}"
 
 case "$MODE" in
     mock|real) ;;
@@ -39,7 +40,7 @@ if [ -s .agentos_api_key ]; then
     KEY="$(cat .agentos_api_key)"
 
     check "AgentOS API" \
-        "http://${HOST}:8000/" \
+        "http://${HOST}:${PORT}/" \
         -H "X-API-Key: ${KEY}"
 
 else
@@ -57,7 +58,7 @@ if [ "$MODE" = "mock" ]; then
 else
 
     check "Real Navigation" \
-        "${NAVIGATION_BASE_URL:-http://127.0.0.1:18090}/api/nav/status"
+        "${NAVIGATION_BASE_URL:-http://127.0.0.1:18091}/api/nav/status"
 
 fi
 

@@ -3,9 +3,10 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
+export AGENTOS_PORT="${AGENTOS_PORT:-8073}"
 echo "===== Stopping AgentOS Mock System ====="
 
-PID="$(pgrep -f '^.venv/bin/python -m uvicorn api_server:app --host .* --port 8000$' || true)"
+PID="$(pgrep -f "^.venv/bin/python -m uvicorn api_server:app --host .* --port ${AGENTOS_PORT}$" || true)"
 
 if [[ ! "$PID" =~ ^[0-9]+$ ]]; then
     echo "[FAIL] Cannot identify unique AgentOS process"
@@ -41,8 +42,9 @@ import os
 import httpx
 from pathlib import Path
 
-host = os.getenv("AGENTOS_HOST", "192.168.20.173")
-base = f"http://{host}:8000"
+host = os.getenv("AGENTOS_HOST", "127.0.0.1")
+port = os.getenv("AGENTOS_PORT", "8073")
+base = f"http://{host}:{port}"
 
 with httpx.Client(timeout=15, trust_env=False) as client:
 
@@ -76,11 +78,11 @@ with httpx.Client(timeout=15, trust_env=False) as client:
 
 PY
 
-pkill -TERM -f '^.venv/bin/python -m uvicorn api_server:app --host .* --port 8000$' || true
+kill -TERM "$PID"
 
 sleep 2
 
-if ss -lntH 'sport = :8000' | grep -q .; then
+if ss -lntH "sport = :${AGENTOS_PORT}" | grep -q .; then
     echo "[FAIL] AgentOS port still occupied"
     exit 1
 fi

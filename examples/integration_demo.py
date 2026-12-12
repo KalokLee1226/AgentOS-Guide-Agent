@@ -9,7 +9,7 @@ from client import AgentOSClient
 
 BASE = os.getenv(
     "AGENTOS_BASE_URL",
-    "http://192.168.20.173:8000"
+    "http://127.0.0.1:8073"
 )
 
 KEY = Path(".agentos_api_key").read_text().strip()
@@ -17,7 +17,7 @@ KEY = Path(".agentos_api_key").read_text().strip()
 NAV = "http://127.0.0.1:19090"
 
 # Only run this demo against the simulation environment.
-assert BASE == "http://192.168.20.173:8000"
+# BASE can be configured for different deployments.
 
 with httpx.Client(
     timeout=10,
