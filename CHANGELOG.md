@@ -1,6 +1,6 @@
 # Changelog
 
-## v1.0.0-rc.1 — 2026-12-12
+## v1.0.0-rc.2 — 2026-12-12
 
 Integration release candidate with DGX Spark simulation testing and initial real-robot integration validation.
 
@@ -29,6 +29,13 @@ Integration release candidate with DGX Spark simulation testing and initial real
 - Real motion is disabled by default; mock results do not establish physical safety.
 - HTTP is not encrypted; deployment access controls are site-specific.
 - Session state is in memory; existing model container is required for startup.
+
+## v1.0.0-rc.1 — 2026-12-06
+
+- Initial integration release candidate.
+- DGX Spark simulation validation.
+- Navigation adapter, guide lifecycle and task orchestration.
+- Authenticated API and unified Python client.
 
 ## v0.3.0 — Earlier prototype (not a tagged release)
 

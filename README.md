@@ -1,6 +1,6 @@
 # AgentOS Guide Agent
 
-**v1.0.0-rc.1 · Integration Release Candidate**
+**v1.0.0-rc.2 · Integration Release Candidate**
 
 基于 **Qwen3-Omni + NVIDIA DGX Spark** 的多模态展厅导览 Agent 框架，提供意图理解、工具调用、任务调度、会话管理与机器人模块接入能力。
 
